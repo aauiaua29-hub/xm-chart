@@ -2387,6 +2387,8 @@ function gkDivExceeded(bars, d){
 function gkSetupMark(m1, s){
   const sell = s.dir === -1, d = s.d, sec = TF_SEC[s.dtf], n = m1 ? m1.length : 0;
   if (n < GK_KEEP + 2) return {status:'1m履歴待機'};
+  // 2点目の足（その時間足の1本）の期間が、手元の1m足の最初より前から始まっていると、その足の高値（安値）を付けた1m足を特定できない
+  if (m1[0].t > d.t2) return {status:'1mデータ範囲外'};
   let lo = 0, hi = n - 1;                                  // d.t2 以降の最初の1m足
   while (lo < hi){ const mid = (lo + hi) >> 1; if (m1[mid].t < d.t2) lo = mid + 1; else hi = mid; }
   let k = -1;
@@ -2885,7 +2887,7 @@ const Scanner = {
         let bars = d[tf];
         const lb = live[tf] && live[tf].t ? {t:+live[tf].t, o:+live[tf].o, h:+live[tf].h, l:+live[tf].l, c:+live[tf].c, v:+(live[tf].v||0)} : null;
         // 初回は履歴を読む。新しい足ができたときは、確定した足の最終値を数本だけ読み足す
-        const need = tf === 'M1' && this.sposNeedM1(s.key) ? MAX_BARS : GK_FETCH;   // ブレイク後のポジションを見ている銘柄は1mを多めに
+        const need = tf === 'M1' ? MAX_BARS : GK_FETCH;   // 1mはセットアップのマーク用に多めに（チャート・通知と同じ1000本）   // ブレイク後のポジションを見ている銘柄は1mを多めに
         // 未読込、前より多く必要になった、または間が空いた（画面を長く閉じていた等。数本の読み足しでは埋まらない）
         if (!bars || (d['@' + tf] || 0) < need || (lb && lb.t - bars[bars.length-1].t > 4 * TF_SEC[tf])){
           try{ bars = d[tf] = await G.src.history(s.key, tf, need); d['@' + tf] = need; }catch(e){ bars = null; }
