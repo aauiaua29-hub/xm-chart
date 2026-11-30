@@ -604,6 +604,15 @@ function gkCountTouches(cands, top, bottom){
   }
   return n;
 }
+function gkFirstTouchT(cands, top, bottom){
+  let left = false;
+  for (const b of cands){
+    const ov = b.l <= top && b.h >= bottom;
+    if (!left){ if (ov) continue; left = true; }
+    if (ov) return b.t;
+  }
+  return null;
+}
 function gkTouchLabel(n){ return n <= 1 ? '初' : String(n); }
 
 // ダイバージェンス：直近2つのSH同士・SL同士で、価格とRSI(14)の向きを比べる
@@ -928,16 +937,19 @@ class GKEngine {
   }
 
   // 今のZONEへの接触回数（その時間足のローソク足で数える。cur＝現在の足）
-  touchCount(cur){
+  touchCount(cur){ const c = this.touchCands(cur); return c ? gkCountTouches(c, this.st.Zonetop, this.st.Zonebottom) : 0; }
+  // 今のZONEに初めて接触した足の時刻（ZONEができてから一度離れたあと。接触回数の「初」の足）。まだなら null
+  firstTouchT(cur){ const c = this.touchCands(cur); return c ? gkFirstTouchT(c, this.st.Zonetop, this.st.Zonebottom) : null; }
+  touchCands(cur){
     const v = this.st, sec = this.cfg.minutes * 60;
-    if (!((v.trendDirection === 1 || v.trendDirection === -1) && v.Zonecount > 0) || !cur) return 0;
-    const ob = this.bar(v.zzIndex); if (!ob) return 0;
+    if (!((v.trendDirection === 1 || v.trendDirection === -1) && v.Zonecount > 0) || !cur) return null;
+    const ob = this.bar(v.zzIndex); if (!ob) return null;
     const oT = Math.floor(ob.t / sec) * sec, src = this.src || [];
     let cands;
     if (sec === this.chartSec) cands = src.filter(b=>b.t > oT && b.t < cur.t);
     else cands = src.slice(0, -1).filter(b=>b.t > oT && b.t < cur.t);
     cands.push(cur);
-    return gkCountTouches(cands, v.Zonetop, v.Zonebottom);
+    return cands;
   }
 
   // 前回の確定時から足が進んだ分、位置をずらす（時刻基準を保つ）
@@ -2301,13 +2313,14 @@ function gkLaneCompute(bars, tf){
   e.candle = {h:last.h, l:last.l, t:last.t};
   e.contact = hasZone && PLe(last.l, v.Zonetop) && PGe(last.h, v.Zonebottom);
   e.touches = hasZone ? e.touchCount(last) : 0;
+  e.touchT = hasZone ? e.firstTouchT(last) : null;   // セットアップの判定用（ダイバージェンス2点目はこの足以降）
   e.provisional(last);
   e.ready = true; e.status = 'OK';
   return e;
 }
 
-/* ---------- セットアップ：1H/4HのZONEに接触中 × 5m/15mで同じ向きのダイバージェンス × TPまでに上位足の逆方向ZONEなし → 1mのマーク価格 ---------- */
-const GK_SETUP_ZONE_TFS = ['H1','H4'], GK_SETUP_DIV_TFS = ['M5','M15'], GK_SETUP_BLOCK_TFS = ['H4','D1'];
+/* ---------- セットアップ：1H/4HのZONEに接触中 × 5m/15m/30mで同じ向きのダイバージェンス（2点目はZONE接触後・ZONEの内側寄り） × TPまでに上位足の逆方向ZONEなし → 1mのマーク価格 ---------- */
+const GK_SETUP_ZONE_TFS = ['H1','H4'], GK_SETUP_DIV_TFS = ['M5','M15','M30'], GK_SETUP_BLOCK_TFS = ['H4','D1'];
 const GK_SETUP_LANE_TFS = GK_SETUP_ZONE_TFS.concat(GK_SETUP_DIV_TFS, ['D1']);
 // TP（ZONEの時間足のフィボ0）までの障害：ZONEの時間足より上の時間足（1H→4H・1D、4H→1D）の逆方向のZONEが、
 // 現在値〜TPの間に一部でもかかっていれば、その時間足とZONEを返す（なければ null）。TPちょうどに接する（端が同じ）ものは障害にしない
@@ -2325,24 +2338,32 @@ function gkSetupBlocker(lanes, ztf, dir){
   return null;
 }
 function gkSetupBlockText(b){ return `TPまでに${gkTFText(TF_SEC[b.tf] / 60)}${b.dir === 1 ? '↑上昇' : '↓下降'}ZONE`; }
+// ダイバージェンスの2点目が「ZONEに接触したあと」で「ZONEの内側寄り」か：
+//   2点目の足の時刻がZONEに初めて接触した足（ZONEの時間足）以降、かつ
+//   上昇ZONE（買い・2点目は安値）なら 2点目 ≦ ZONE上限、下降ZONE（売り・2点目は高値）なら 2点目 ≧ ZONE下限
+function gkSetupDivInZone(z, dir, d){
+  if (z.touchT == null || d.t2 < z.touchT) return false;
+  return dir === 1 ? d.p2 <= z.st.Zonetop : d.p2 >= z.st.Zonebottom;
+}
 // lanes：{時間足: gkLaneCompute の結果}。上昇ZONE（dir=1）×強気Div ＝ 買い、下降ZONE（dir=-1）×弱気Div ＝ 売り
-// skipped（省略可）：TPまでの障害で外したもの {ztf, dir, blk, divs} を入れる
+// 条件：① 1H/4Hの今のZONE（有効中）に、その時間足の今の足が接触中
+//       ② 5m/15m/30mで同じ向きのダイバージェンス（暫定を含む最新2点）。2点目はZONE接触後・ZONEの内側寄り（gkSetupDivInZone）
+//       ③ 現在値〜TPの間に上位足の逆方向ZONEがない（gkSetupBlocker）
+// skipped（省略可）：③で外したもの {ztf, dir, blk, divs} を入れる
 function gkSetupFind(lanes, skipped){
   const out = [];
   for (const ztf of GK_SETUP_ZONE_TFS){
     const z = lanes[ztf]; if (!z || !z.ready || !z.contact) continue;
     const dir = z.st.trendDirection; if (dir !== 1 && dir !== -1) continue;
-    const blk = gkSetupBlocker(lanes, ztf, dir);
-    if (blk){
-      if (skipped){ const divs = GK_SETUP_DIV_TFS.reduce((n, dtf)=>n + gkLatestDivs(lanes[dtf], dir === 1).length, 0); if (divs) skipped.push({ztf, dir, blk, divs}); }
-      continue;
-    }
+    const hits = [];
     for (const dtf of GK_SETUP_DIV_TFS){
       const e = lanes[dtf]; if (!e || !e.ready) continue;
-      // 暫定を含む最新2点のダイバージェンス（強気はSL同士、弱気はSH同士）
-      for (const d of gkLatestDivs(e, dir === 1))
-        out.push({ztf, dir, zt:z.st.Zonetop, zb:z.st.Zonebottom, touches:z.touches, dtf, d});
+      for (const d of gkLatestDivs(e, dir === 1)) if (gkSetupDivInZone(z, dir, d)) hits.push({dtf, d});
     }
+    if (!hits.length) continue;
+    const blk = gkSetupBlocker(lanes, ztf, dir);
+    if (blk){ if (skipped) skipped.push({ztf, dir, blk, divs:hits.length}); continue; }
+    for (const h of hits) out.push({ztf, dir, zt:z.st.Zonetop, zb:z.st.Zonebottom, touches:z.touches, touchT:z.touchT, dtf:h.dtf, d:h.d});
   }
   return out;
 }
@@ -2606,7 +2627,7 @@ function gkBuildSettings(box, onChange){
             chk(S,'divLines','ダイバージェンスライン（「現在足」の系統のみ。RSI14を表示中はRSIの段にも）'),
             chk(S,'mtfDivPts','他の時間足（5m〜1D）の暫定ダイバージェンスの2点目をチャートに表示'),
             chk(S,'dowSigns','ダウ転換サイン（チャートの時間足のみ。▲上昇転換 ▼下降転換）'),
-            chk(S,'setupMarks','セットアップの1mマーク（1H/4H ZONE接触中＋5m/15m同方向Div。1mチャートで表示）'));
+            chk(S,'setupMarks','セットアップの1mマーク（1H/4H ZONE接触中＋5m/15m/30m同方向Div。1mチャートで表示）'));
   // 他の時間足の暫定ダイバージェンス：表示する時間足
   const r7 = document.createElement('div'); r7.className = 'gkrow';
   const l7 = document.createElement('span'); l7.className = 'note'; l7.textContent = '2点目を表示する時間足：';
@@ -2885,7 +2906,7 @@ const Scanner = {
       }
       // スプレッド（ポイント）
       for (const x of Object.values(live)) if (x && x.sp != null && isFinite(+x.sp)){ this.spread[s.key] = +x.sp; break; }
-      // セットアップ：1H/4HのZONEに接触中 × 5m/15mで同じ向きのDiv → 1mのマーク
+      // セットアップ：1H/4HのZONEに接触中 × 5m/15m/30mで同じ向きのDiv（2点目はZONE接触後・内側寄り） × TPまでに上位足の逆ZONEなし → 1mのマーク
       const lanes = {}; for (const tf of GK_SETUP_LANE_TFS){ const r = this.results[s.key][tf]; if (r && r.ok) lanes[tf] = r.lane; }
       const skipped = []; const found = gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
       // 1m：セットアップがあるとき・ブレイク後のポジション（またはブレイク待ちのマーク）を見ているとき
@@ -2956,7 +2977,7 @@ const Scanner = {
     }
     const wait = rows.filter(r=>r.x.status === 'OK' && !r.x.brokeT).length;
     const open = store.get('scanSetupOpen', true);
-    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1H/4HのZONEに接触中 × 5m/15mで同じ向きのダイバージェンス × 現在値〜TP（フィボ0）の間に上位足（1H→4H・1D、4H→1D）の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
+    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1H/4HのZONEに接触中 × 5m/15m/30mで同じ向きのダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間に上位足（1H→4H・1D、4H→1D）の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
     // TPまでの障害で外したもの（参考）
     const sk = [];
     for (const s of G.symbols) for (const x of (this.setupSkips[s.key] || [])) sk.push(`${esc(s.name)} ${gkTFText(TF_SEC[x.ztf] / 60)}${x.dir === 1 ? '↑買い' : '↓売り'}（${gkSetupBlockText(x.blk)} ${(+x.blk.zb).toFixed(s.digits)}～${(+x.blk.zt).toFixed(s.digits)}・TP ${(+x.blk.tp).toFixed(s.digits)}）`);
