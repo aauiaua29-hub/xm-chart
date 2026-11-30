@@ -2411,6 +2411,57 @@ function gkSetupReason(s){
   return `${gkTFText(TF_SEC[s.ztf]/60)}${s.dir === 1 ? '↑' : '↓'}接触中(${gkTouchLabel(s.touches)})・${gkTFText(TF_SEC[s.dtf]/60)} ${gkDivLabel(s.d)}`;
 }
 
+/* ---------- セットアップのポジション（ブレイク後、SL＝フィボ1／TP＝フィボ0のどちらかに届くまで）。VPSの通知と一覧で共通 ----------
+ * ・エントリー＝ブレイクした1m足の終値。SL／TP＝ZONEの時間足のフィボナッチ 1／0（ブレイクした足が確定した時点の値で固定）
+ * ・ブレイクの次の1m足から、高値・安値（形成中の足も含む）がSLかTPに届いたら決済。同じ足で両方に届いたときはSL */
+function gkSposFibo(lane, dir){
+  if (!lane || !lane.ready) return null;
+  const v = lane.st; if (v.trendDirection !== dir || !(v.Zonecount > 0)) return null;
+  const tp = dir === 1 ? v.alerttakane : v.alertyasune, sl = dir === 1 ? v.fiboosi : v.fibomodosi;
+  return IsNA(tp) || IsNA(sl) ? null : {tp:+tp, sl:+sl};
+}
+// ブレイクした足（brokeT の1m足）が確定した時点の、ZONEの時間足のフィボ。d：{時間足: 足（古い順）}（ZONEの時間足とM5が必要）
+function gkSposFiboAt(d, ztf, dir, brokeT, m1){
+  const zb = d[ztf], m5 = d.M5; if (!zb || !zb.length || !m1) return null;
+  let k = -1; for (let i = zb.length - 1; i >= 0; i--) if (zb[i].t <= brokeT){ k = i; break; }
+  if (k < GK_KEEP) return null;
+  // その時間足の形成中の足：5分足（ブレイクの5分足より前の分）＋1分足（ブレイクの足まで）で組み立てる
+  const t0 = zb[k].t, t5 = Math.floor(brokeT / 300) * 300, parts = [];
+  for (const b of (m5 || [])) if (b.t >= t0 && b.t < t5) parts.push(b);
+  for (const b of m1) if (b.t >= Math.max(t0, t5) && b.t <= brokeT) parts.push(b);
+  if (!parts.length || parts[parts.length - 1].t !== brokeT) return null;
+  const f = {t:t0, o:parts[0].o, h:Math.max(...parts.map(b=>b.h)), l:Math.min(...parts.map(b=>b.l)), c:parts[parts.length - 1].c, v:0};
+  if (parts[0].t > t0){ f.o = zb[k].o; f.h = Math.max(f.h, zb[k].o); f.l = Math.min(f.l, zb[k].o); }   // 足の始まりが手元のデータより前
+  return gkSposFibo(gkLaneCompute(zb.slice(Math.max(0, k - GK_FETCH + 1), k).concat([f]), ztf), dir);
+}
+// ブレイク後の1m足でSL・TPへの到達を調べる（確定足は調べ終わった位置 p.chk を覚える）。変化があれば true
+function gkSposCheck(p, m1){
+  if (p.state !== 'open' || !m1 || !m1.length) return false;
+  const buy = p.dir === 1, n = m1.length;
+  let i = m1.findIndex(b=>b.t > p.chk); if (i < 0) return false;
+  let changed = false;
+  if (!p.gap && (m1[i].t > p.chk + 60 && p.chk !== p.brokeT || p.chk === p.brokeT && m1[0].t > p.brokeT)){ p.gap = true; changed = true; }   // 途中の1m足が手元にない
+  for (; i < n; i++){
+    const b = m1[i], hitSL = buy ? b.l <= p.sl : b.h >= p.sl, hitTP = buy ? b.h >= p.tp : b.l <= p.tp;
+    if (hitSL || hitTP){
+      Object.assign(p, {state:'closed', result: hitSL ? 'SL' : 'TP', exit: hitSL ? p.sl : p.tp, closedT:b.t, closedAt:Date.now(), both: hitSL && hitTP});
+      return true;
+    }
+    if (i < n - 1) p.chk = b.t;
+  }
+  return changed;
+}
+// セットアップの条件が外れたあとのマーク：2点目を先に超えたら無効、終値でマークを抜けたらブレイク
+function gkSposWatch(p, m1){
+  const sell = p.dir === -1, j = m1.findIndex(b=>b.t >= p.tExt); if (j < 0) return null;
+  for (let i = j; i < m1.length - 1; i++){
+    const b = m1[i];
+    if (sell ? b.c < p.mark : b.c > p.mark) return {brokeT:b.t};
+    if (i > j && (sell ? b.h > p.ext : b.l < p.ext)) return {invalid:true};
+  }
+  return null;
+}
+
 /* ---------- RCI×パーフェクトオーダーの「ZONE・Div条件」（チャートと通知で共通） ----------
  *  チャートの足 j が確定した時点で判定する
  *  ① チャートより上の時間足（p.zt＝'現在足以上' ならチャートの時間足も）のGK_ZONEに、その時間足の足がかかっている
@@ -2819,6 +2870,7 @@ const Scanner = {
   async refresh(force){
     if (!G.src || this.loading) return;
     const seq = ++this.seq; this.loading = true; this.paintStatus('更新中…');
+    this.sposFetch().then(()=>{ if (seq === this.seq) this.renderSoon(); });
     const syms = G.symbols, jobs = [];
     // 表示する時間足＋セットアップ判定に使う時間足（1H・4H・5m・15m）。1mはセットアップ候補の銘柄だけ
     // RCIポジション：表示する時間足ごとにRCIサインを判定（ZONEを見る上の時間足も読む）
@@ -2864,7 +2916,7 @@ const Scanner = {
       const m1 = needM1 ? await fetchTf('M1') : null;
       if (found.length) this.setups[s.key] = found.map(x=>Object.assign(x, m1 ? gkSetupMark(m1, x) : {status:'1m取得失敗'}));
       else delete this.setups[s.key];
-      this.sposUpdate(s, d, this.setups[s.key] || [], m1);
+      if (G.demo) this.sposUpdate(s, d, this.setups[s.key] || [], m1);   // デモはこの端末で判定（本番はVPSの記録を表示）
       if (!found.length && !this.sposNeedM1(s.key) && !rciNeed.has('M1')){ delete d.M1; delete d['@M1']; }
       if (seq === this.seq) this.renderSoon();
     });
@@ -2955,59 +3007,25 @@ const Scanner = {
   spos:null, SPOS_WATCH_MIN:30, SPOS_KEEP_H:24,
   sposAll(){ if (!this.spos){ this.spos = store.get('setupPos', {}) || {}; } return this.spos; },
   sposSave(){ store.set('setupPos', this.spos || {}); },
-  sposNeedM1(key){ return Object.values(this.sposAll()).some(p=>p.sym === key && p.state !== 'closed'); },
-  sposFibo(lane, dir){
-    if (!lane || !lane.ready) return null;
-    const v = lane.st; if (v.trendDirection !== dir || !(v.Zonecount > 0)) return null;
-    const tp = dir === 1 ? v.alerttakane : v.alertyasune, sl = dir === 1 ? v.fiboosi : v.fibomodosi;
-    return IsNA(tp) || IsNA(sl) ? null : {tp:+tp, sl:+sl};
+  sposNeedM1(key){ return !!G.demo && Object.values(this.sposAll()).some(p=>p.sym === key && p.state !== 'closed'); },   // 本番はVPSが判定するので不要
+  // 本番：VPSの通知プログラムが Firebase の /spos に書いた記録を読む（PC・スマホ共通）
+  sposRemote:null, sposErr:'',
+  async sposFetch(){
+    if (G.demo) return;
+    try{ this.sposRemote = await Firebase.get('/spos') || {}; this.sposErr = ''; }
+    catch(e){ this.sposErr = /許可/.test(e.message) ? '読み取りが許可されていません（Firebaseのルールに spos を追加してください）' : e.message; }
   },
-  // ブレイクした足（brokeT の1m足）が確定した時点の、ZONEの時間足のフィボ
-  sposFiboAt(d, ztf, dir, brokeT, m1){
-    const zb = d[ztf], m5 = d.M5; if (!zb || !zb.length || !m1) return null;
-    let k = -1; for (let i = zb.length - 1; i >= 0; i--) if (zb[i].t <= brokeT){ k = i; break; }
-    if (k < GK_KEEP) return null;
-    // その時間足の形成中の足：5分足（ブレイクの5分足より前の分）＋1分足（ブレイクの足まで）で組み立てる
-    const t0 = zb[k].t, t5 = Math.floor(brokeT / 300) * 300, parts = [];
-    for (const b of (m5 || [])) if (b.t >= t0 && b.t < t5) parts.push(b);
-    for (const b of m1) if (b.t >= Math.max(t0, t5) && b.t <= brokeT) parts.push(b);
-    if (!parts.length || parts[parts.length - 1].t !== brokeT) return null;
-    const f = {t:t0, o:parts[0].o, h:Math.max(...parts.map(b=>b.h)), l:Math.min(...parts.map(b=>b.l)), c:parts[parts.length - 1].c, v:0};
-    if (parts[0].t > t0){ f.o = zb[k].o; f.h = Math.max(f.h, zb[k].o); f.l = Math.min(f.l, zb[k].o); }   // 足の始まりが手元のデータより前
-    return this.sposFibo(gkLaneCompute(zb.slice(Math.max(0, k - GK_FETCH + 1), k).concat([f]), ztf), dir);
-  },
+  sposFibo(lane, dir){ return gkSposFibo(lane, dir); },
+  sposFiboAt(d, ztf, dir, brokeT, m1){ return gkSposFiboAt(d, ztf, dir, brokeT, m1); },
   sposOpen(sym, d, key, p, brokeT, m1){
     const i = m1.findIndex(b=>b.t === brokeT);
-    const f = this.sposFiboAt(d, p.ztf, p.dir, brokeT, m1) || p.lastFib;   // 計算できないときは最後に見えたときの値
+    const f = gkSposFiboAt(d, p.ztf, p.dir, brokeT, m1) || p.lastFib;   // 計算できないときは最後に見えたときの値
     if (!f){ delete this.spos[key]; return; }
     Object.assign(p, {state:'open', brokeT, entry: i >= 0 ? m1[i].c : p.mark, sl:f.sl, tp:f.tp, chk:brokeT, openedAt:Date.now()});
-    this.sposCheck(p, m1);
+    gkSposCheck(p, m1);
   },
-  // ブレイク後の1m足でSL・TPへの到達を調べる（確定足は調べ終わった位置を覚える）
-  sposCheck(p, m1){
-    const buy = p.dir === 1, n = m1.length;
-    let i = m1.findIndex(b=>b.t > p.chk); if (i < 0) return;
-    if (m1[i].t > p.chk + 60 && p.chk !== p.brokeT && !p.gap) p.gap = true;   // 途中の1m足が手元にない
-    if (p.chk === p.brokeT && m1[0].t > p.brokeT) p.gap = true;
-    for (; i < n; i++){
-      const b = m1[i], hitSL = buy ? b.l <= p.sl : b.h >= p.sl, hitTP = buy ? b.h >= p.tp : b.l <= p.tp;
-      if (hitSL || hitTP){
-        Object.assign(p, {state:'closed', result: hitSL ? 'SL' : 'TP', exit: hitSL ? p.sl : p.tp, closedT:b.t, closedAt:Date.now(), both: hitSL && hitTP});
-        return;
-      }
-      if (i < n - 1) p.chk = b.t;
-    }
-  },
-  // 2点目を先に超えたら無効、終値でマークを抜けたらブレイク（Discordの通知と同じ）
-  sposWatch(p, m1){
-    const sell = p.dir === -1, j = m1.findIndex(b=>b.t >= p.tExt); if (j < 0) return null;
-    for (let i = j; i < m1.length - 1; i++){
-      const b = m1[i];
-      if (sell ? b.c < p.mark : b.c > p.mark) return {brokeT:b.t};
-      if (i > j && (sell ? b.h > p.ext : b.l < p.ext)) return {invalid:true};
-    }
-    return null;
-  },
+  sposCheck(p, m1){ return gkSposCheck(p, m1); },
+  sposWatch(p, m1){ return gkSposWatch(p, m1); },
   sposUpdate(sym, d, list, m1){
     const P = this.sposAll(), now = Date.now(), present = new Set();
     const skey = x=>[x.dir, x.ztf, x.zt, x.zb, x.dtf].join('|'), presentSetups = new Set(list.map(skey));
@@ -3041,20 +3059,23 @@ const Scanner = {
   },
   renderSpos(){
     const el = $('scanSpos'); if (!el) return;
-    const rows = [];
-    for (const [key, p] of Object.entries(this.sposAll())){
-      if (p.state === 'watch') continue;
+    const rows = [], src = G.demo ? this.sposAll() : (this.sposRemote || {});
+    for (const [key, p] of Object.entries(src)){
+      if (key.startsWith('_') || !p || p.state === 'watch' || !p.sym) continue;
       const sym = G.symbols.find(s=>s.key === p.sym); if (!sym) continue;
-      const m1 = (this.data[p.sym] || {}).M1, price = p.state === 'open' ? (m1 && m1.length ? m1[m1.length - 1].c : null) : p.exit;
+      const m1 = (this.data[p.sym] || {}).M1, R = Object.values(this.results[p.sym] || {}).find(r=>r && r.ok);
+      const price = p.state === 'open' ? (m1 && m1.length ? m1[m1.length - 1].c : R ? R.price : null) : p.exit;
       rows.push({key, p, sym, price, pl: price == null ? null : this.rciPL(sym, {side:p.dir, entry:p.entry, price})});
     }
     const nOpen = rows.filter(r=>r.p.state === 'open').length, nTp = rows.filter(r=>r.p.result === 'TP').length, nSl = rows.filter(r=>r.p.result === 'SL').length;
     const open = store.get('scanSposOpen', true);
     let html = `<div class="st-head" data-fold="scanSposOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップのポジション（ブレイク後） 保有中 <b>${nOpen}</b> 件` +
       (nTp + nSl ? `　決済 TP ${nTp}・SL ${nSl}` : '') +
-      `<span class="note">　1mマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。損益は今のスプレッドを引いた値。この端末に保存</span></div>`;
+      `<span class="note">　1mマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。損益は今のスプレッドを引いた値。` +
+      (G.demo ? 'デモはこの端末で判定' : 'VPSの通知プログラムが24時間判定した記録' + (this.sposRemote && this.sposRemote._updated ? `（最終記録 ${fmtJst(+this.sposRemote._updated + G.serverOffset).split(' ')[1]}）` : '')) + '</span></div>' +
+      (!G.demo && this.sposErr ? `<div class="st-empty warn">${esc(this.sposErr)}</div>` : '');
     if (!open){ el.innerHTML = html; return; }
-    if (!rows.length){ el.innerHTML = html + '<div class="st-empty">なし</div>'; return; }
+    if (!rows.length){ el.innerHTML = html + `<div class="st-empty">なし${!G.demo && this.sposRemote && !this.sposRemote._updated ? '（VPSの通知プログラムからの記録がまだありません。config.json の dbSecret を設定してください）' : ''}</div>`; return; }
     rows.sort((a, b)=>(a.p.state === 'closed') - (b.p.state === 'closed') || (b.p.closedT || b.p.brokeT) - (a.p.closedT || a.p.brokeT));
     html += '<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>';
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
@@ -3071,7 +3092,7 @@ const Scanner = {
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
         `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
-        `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}${p.gone ? '<br><span class="note">※ブレイク時はセットアップの条件が外れていました</span>' : ''}</td></tr>`;
+        `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}${p.gone ? '<br><span class="note">※ブレイク時はセットアップの条件が外れていました</span>' : ''}${p.noticed === false ? '<br><span class="note">※ブレイクの通知なし（見つけた時点ですでにブレイク済み）</span>' : ''}</td></tr>`;
     }
     el.innerHTML = html + '</tbody></table>';
   },
