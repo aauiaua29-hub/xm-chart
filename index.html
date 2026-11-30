@@ -121,16 +121,27 @@
   #scanSetup .st-why{font-size:12px;color:#c9ced6;white-space:normal;min-width:220px}
   .st-head{cursor:pointer;user-select:none} .st-head .fold{display:inline-block;width:14px;color:var(--muted)}
   #scanRci{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:45vh;overflow:auto}
+  #scanSpos{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:45vh;overflow:auto}
   #scanRci .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanRci .st-head b{color:var(--warn);font-size:15px}
+  #scanSpos .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanSpos .st-head b{color:var(--warn);font-size:15px}
   #scanRci .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
+  #scanSpos .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
   #scanRci table{border-collapse:collapse;font-size:13px;min-width:100%}
+  #scanSpos table{border-collapse:collapse;font-size:13px;min-width:100%}
   #scanRci th,#scanRci td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left;vertical-align:top}
+  #scanSpos th,#scanSpos td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:left;vertical-align:top}
   #scanRci thead th{color:var(--muted);font-weight:600;font-size:12px}
+  #scanSpos thead th{color:var(--muted);font-weight:600;font-size:12px}
   #scanRci tbody tr{cursor:pointer} #scanRci tbody tr:hover{background:rgba(255,255,255,.04)}
+  #scanSpos tbody tr{cursor:pointer} #scanSpos tbody tr:hover{background:rgba(255,255,255,.04)}
   #scanRci .up{color:#66bb6a;font-weight:700} #scanRci .dn{color:#ffa726;font-weight:700}
+  #scanSpos .up{color:#66bb6a;font-weight:700} #scanSpos .dn{color:#ffa726;font-weight:700}
   #scanRci .st-wait{color:#ffd54f;font-weight:700} #scanRci .st-brk{color:#9aa0a6}
+  #scanSpos .st-wait{color:#ffd54f;font-weight:700} #scanSpos .st-brk{color:#9aa0a6}
   #scanRci .st-why{font-size:12px;color:#c9ced6;white-space:normal;min-width:220px}
+  #scanSpos .st-why{font-size:12px;color:#c9ced6;white-space:normal;min-width:220px}
   #scanRci .pl-p{color:#26a69a} #scanRci .pl-m{color:#ef5350}
+  #scanSpos .pl-p{color:#26a69a} #scanSpos .pl-m{color:#ef5350} #scanSpos tr.done{opacity:.6} #scanSpos .sp-tp{color:#26a69a;font-weight:700} #scanSpos .sp-sl{color:#ef5350;font-weight:700}
   #scanBt{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:45vh;overflow:auto}
   #scanBt .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanBt .st-head b{color:var(--warn);font-size:15px}
   #scanBt .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
@@ -170,6 +181,7 @@
     #scanSetup{max-height:none;overflow-x:auto}
     #scanZd{max-height:none;overflow-x:auto}
     #scanRci{max-height:none;overflow-x:auto}
+    #scanSpos{max-height:none;overflow-x:auto}
     #scanBt{max-height:none;overflow-x:auto}
     #scanTable{overflow:visible;padding:0 4px 8px}
     #scanTable table{min-width:100%}
@@ -191,12 +203,19 @@
     #scanSetup .st-why{min-width:0;margin-top:2px}
     #scanZd .st-why{min-width:0;margin-top:2px}
     #scanRci thead{display:none}
+    #scanSpos thead{display:none}
     #scanRci table,#scanRci tbody{display:block;min-width:0}
+    #scanSpos table,#scanSpos tbody{display:block;min-width:0}
     #scanRci tbody tr{display:block;border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:0 0 8px}
+    #scanSpos tbody tr{display:block;border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:0 0 8px}
     #scanRci th,#scanRci td{display:block;border:0;padding:2px 0;white-space:normal}
+    #scanSpos th,#scanSpos td{display:block;border:0;padding:2px 0;white-space:normal}
     #scanRci tbody th{font-size:15px}
+    #scanSpos tbody th{font-size:15px}
     #scanRci td[data-l]::before{content:attr(data-l) '：';color:var(--muted);font-weight:400;font-size:12px}
+    #scanSpos td[data-l]::before{content:attr(data-l) '：';color:var(--muted);font-weight:400;font-size:12px}
     #scanRci .st-why{min-width:0;margin-top:2px}
+    #scanSpos .st-why{min-width:0;margin-top:2px}
     #scanBt thead{display:none}
     #scanBt table,#scanBt tbody{display:block;min-width:0}
     #scanBt tbody tr{display:block;border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:0 0 8px}
@@ -277,6 +296,7 @@
       <span id="scanStatus" class="note"></span>
     </div>
     <div id="scanSetup"></div>
+    <div id="scanSpos"></div>
     <div id="scanRci"></div>
     <div id="scanBt"></div>
     <div id="scanZd"></div>
@@ -2806,14 +2826,15 @@ const Scanner = {
     const tfs = TIMEFRAMES.filter(tf=>this.tfs.includes(tf) || GK_SETUP_LANE_TFS.includes(tf) || GK_ZD_TFS.includes(tf) || rciNeed.has(tf));
     for (const s of syms) jobs.push(async ()=>{
       let live = {};
-      try{ live = await this.liveSnapshot(s.key, tfs.concat(this.setups[s.key] ? ['M1'] : [])); }catch(e){}
+      try{ live = await this.liveSnapshot(s.key, tfs.concat(this.setups[s.key] || this.sposNeedM1(s.key) ? ['M1'] : [])); }catch(e){}
       const d = this.data[s.key] || (this.data[s.key] = {});
       const fetchTf = async tf=>{
         let bars = d[tf];
         const lb = live[tf] && live[tf].t ? {t:+live[tf].t, o:+live[tf].o, h:+live[tf].h, l:+live[tf].l, c:+live[tf].c, v:+(live[tf].v||0)} : null;
         // 初回は履歴を読む。新しい足ができたときは、確定した足の最終値を数本だけ読み足す
-        const need = rciNeed.has(tf) ? MAX_BARS : GK_FETCH;
-        if (!bars || (d['@' + tf] || 0) < need){            // 未読込、または前より多く必要になった
+        const need = rciNeed.has(tf) || (tf === 'M1' && this.sposNeedM1(s.key)) ? MAX_BARS : GK_FETCH;   // ブレイク後のポジションを見ている銘柄は1mを多めに
+        // 未読込、前より多く必要になった、または間が空いた（画面を長く閉じていた等。数本の読み足しでは埋まらない）
+        if (!bars || (d['@' + tf] || 0) < need || (lb && lb.t - bars[bars.length-1].t > 4 * TF_SEC[tf])){
           try{ bars = d[tf] = await G.src.history(s.key, tf, need); d['@' + tf] = need; }catch(e){ bars = null; }
         } else if (lb && lb.t > bars[bars.length-1].t){
           try{
@@ -2838,10 +2859,13 @@ const Scanner = {
       // セットアップ：1H/4HのZONEに接触中 × 5m/15mで同じ向きのDiv → 1mのマーク
       const lanes = {}; for (const tf of GK_SETUP_LANE_TFS){ const r = this.results[s.key][tf]; if (r && r.ok) lanes[tf] = r.lane; }
       const found = gkSetupFind(lanes);
-      if (found.length){
-        const m1 = await fetchTf('M1');
-        this.setups[s.key] = found.map(x=>Object.assign(x, m1 ? gkSetupMark(m1, x) : {status:'1m取得失敗'}));
-      } else { delete this.setups[s.key]; if (!rciNeed.has('M1')){ delete d.M1; delete d['@M1']; } }
+      // 1m：セットアップがあるとき・ブレイク後のポジション（またはブレイク待ちのマーク）を見ているとき
+      const needM1 = found.length > 0 || this.sposNeedM1(s.key);
+      const m1 = needM1 ? await fetchTf('M1') : null;
+      if (found.length) this.setups[s.key] = found.map(x=>Object.assign(x, m1 ? gkSetupMark(m1, x) : {status:'1m取得失敗'}));
+      else delete this.setups[s.key];
+      this.sposUpdate(s, d, this.setups[s.key] || [], m1);
+      if (!found.length && !this.sposNeedM1(s.key) && !rciNeed.has('M1')){ delete d.M1; delete d['@M1']; }
       if (seq === this.seq) this.renderSoon();
     });
     // 同時に6銘柄ずつ取得
@@ -2922,6 +2946,136 @@ const Scanner = {
     }
     $('scanSetup').innerHTML = html + '</tbody></table>';
   },
+  /* ---------- セットアップのポジション（ブレイク後、SL＝フィボ1／TP＝フィボ0のどちらかに届くまで） ----------
+   * ・1mマークを終値で抜けた（ブレイク）＝エントリー。価格はブレイクした1m足の終値
+   * ・SL／TP＝ZONEの時間足のフィボナッチ 1／0。ブレイクした足が確定した時点の値で固定（あとで高値・安値が更新されても動かさない）
+   * ・ブレイクのあとの1m足の高値・安値（形成中の足も含む）がSLかTPに届いたら決済。同じ足で両方に届いたときはSL
+   * ・セットアップの条件が外れても、Discordの通知と同じく30分間はマークのブレイクを見守る（2点目を先に超えたら無効）
+   * ・この端末のブラウザに保存（一覧を閉じても残る）。決済済みは24時間表示してから消す */
+  spos:null, SPOS_WATCH_MIN:30, SPOS_KEEP_H:24,
+  sposAll(){ if (!this.spos){ this.spos = store.get('setupPos', {}) || {}; } return this.spos; },
+  sposSave(){ store.set('setupPos', this.spos || {}); },
+  sposNeedM1(key){ return Object.values(this.sposAll()).some(p=>p.sym === key && p.state !== 'closed'); },
+  sposFibo(lane, dir){
+    if (!lane || !lane.ready) return null;
+    const v = lane.st; if (v.trendDirection !== dir || !(v.Zonecount > 0)) return null;
+    const tp = dir === 1 ? v.alerttakane : v.alertyasune, sl = dir === 1 ? v.fiboosi : v.fibomodosi;
+    return IsNA(tp) || IsNA(sl) ? null : {tp:+tp, sl:+sl};
+  },
+  // ブレイクした足（brokeT の1m足）が確定した時点の、ZONEの時間足のフィボ
+  sposFiboAt(d, ztf, dir, brokeT, m1){
+    const zb = d[ztf], m5 = d.M5; if (!zb || !zb.length || !m1) return null;
+    let k = -1; for (let i = zb.length - 1; i >= 0; i--) if (zb[i].t <= brokeT){ k = i; break; }
+    if (k < GK_KEEP) return null;
+    // その時間足の形成中の足：5分足（ブレイクの5分足より前の分）＋1分足（ブレイクの足まで）で組み立てる
+    const t0 = zb[k].t, t5 = Math.floor(brokeT / 300) * 300, parts = [];
+    for (const b of (m5 || [])) if (b.t >= t0 && b.t < t5) parts.push(b);
+    for (const b of m1) if (b.t >= Math.max(t0, t5) && b.t <= brokeT) parts.push(b);
+    if (!parts.length || parts[parts.length - 1].t !== brokeT) return null;
+    const f = {t:t0, o:parts[0].o, h:Math.max(...parts.map(b=>b.h)), l:Math.min(...parts.map(b=>b.l)), c:parts[parts.length - 1].c, v:0};
+    if (parts[0].t > t0){ f.o = zb[k].o; f.h = Math.max(f.h, zb[k].o); f.l = Math.min(f.l, zb[k].o); }   // 足の始まりが手元のデータより前
+    return this.sposFibo(gkLaneCompute(zb.slice(Math.max(0, k - GK_FETCH + 1), k).concat([f]), ztf), dir);
+  },
+  sposOpen(sym, d, key, p, brokeT, m1){
+    const i = m1.findIndex(b=>b.t === brokeT);
+    const f = this.sposFiboAt(d, p.ztf, p.dir, brokeT, m1) || p.lastFib;   // 計算できないときは最後に見えたときの値
+    if (!f){ delete this.spos[key]; return; }
+    Object.assign(p, {state:'open', brokeT, entry: i >= 0 ? m1[i].c : p.mark, sl:f.sl, tp:f.tp, chk:brokeT, openedAt:Date.now()});
+    this.sposCheck(p, m1);
+  },
+  // ブレイク後の1m足でSL・TPへの到達を調べる（確定足は調べ終わった位置を覚える）
+  sposCheck(p, m1){
+    const buy = p.dir === 1, n = m1.length;
+    let i = m1.findIndex(b=>b.t > p.chk); if (i < 0) return;
+    if (m1[i].t > p.chk + 60 && p.chk !== p.brokeT && !p.gap) p.gap = true;   // 途中の1m足が手元にない
+    if (p.chk === p.brokeT && m1[0].t > p.brokeT) p.gap = true;
+    for (; i < n; i++){
+      const b = m1[i], hitSL = buy ? b.l <= p.sl : b.h >= p.sl, hitTP = buy ? b.h >= p.tp : b.l <= p.tp;
+      if (hitSL || hitTP){
+        Object.assign(p, {state:'closed', result: hitSL ? 'SL' : 'TP', exit: hitSL ? p.sl : p.tp, closedT:b.t, closedAt:Date.now(), both: hitSL && hitTP});
+        return;
+      }
+      if (i < n - 1) p.chk = b.t;
+    }
+  },
+  // 2点目を先に超えたら無効、終値でマークを抜けたらブレイク（Discordの通知と同じ）
+  sposWatch(p, m1){
+    const sell = p.dir === -1, j = m1.findIndex(b=>b.t >= p.tExt); if (j < 0) return null;
+    for (let i = j; i < m1.length - 1; i++){
+      const b = m1[i];
+      if (sell ? b.c < p.mark : b.c > p.mark) return {brokeT:b.t};
+      if (i > j && (sell ? b.h > p.ext : b.l < p.ext)) return {invalid:true};
+    }
+    return null;
+  },
+  sposUpdate(sym, d, list, m1){
+    const P = this.sposAll(), now = Date.now(), present = new Set();
+    const skey = x=>[x.dir, x.ztf, x.zt, x.zb, x.dtf].join('|'), presentSetups = new Set(list.map(skey));
+    const R = this.results[sym.key] || {};
+    for (const x of list){
+      if (x.status !== 'OK') continue;
+      const key = [sym.key, x.dir, x.mark, x.tExt, x.ztf].join('|'); present.add(key);
+      let p = P[key];
+      if (!p) p = P[key] = {sym:sym.key, dir:x.dir, ztf:x.ztf, zt:x.zt, zb:x.zb, mark:x.mark, kind:x.kind, tExt:x.tExt, ext:x.ext, reasons:[], setups:[], state:'watch'};
+      p.seen = now;
+      const r = gkSetupReason(x); if (!p.reasons.includes(r)) p.reasons.push(r);
+      if (!p.setups.includes(skey(x))) p.setups.push(skey(x));
+      if (p.state === 'watch'){
+        const lf = this.sposFibo(R[x.ztf] && R[x.ztf].lane, x.dir); if (lf) p.lastFib = lf;
+        if (x.brokeT && m1) this.sposOpen(sym, d, key, p, x.brokeT, m1);
+      }
+    }
+    for (const [key, p] of Object.entries(P)){
+      if (p.sym !== sym.key) continue;
+      if (p.state === 'watch' && !present.has(key)){
+        if (p.setups.some(s=>presentSetups.has(s))){ delete P[key]; continue; }            // 2点目が動いて新しいマークに置き換わった
+        if (now - p.seen > this.SPOS_WATCH_MIN * 60 * 1000){ delete P[key]; continue; }      // 見守る時間を過ぎた
+        if (!m1) continue;
+        const r = this.sposWatch(p, m1);
+        if (r && r.invalid){ delete P[key]; continue; }
+        if (r && r.brokeT){ p.gone = true; this.sposOpen(sym, d, key, p, r.brokeT, m1); }
+      } else if (p.state === 'open' && m1) this.sposCheck(p, m1);
+      if (P[key] && p.state === 'closed' && now - p.closedAt > this.SPOS_KEEP_H * 3600 * 1000) delete P[key];
+    }
+    this.sposSave();
+  },
+  renderSpos(){
+    const el = $('scanSpos'); if (!el) return;
+    const rows = [];
+    for (const [key, p] of Object.entries(this.sposAll())){
+      if (p.state === 'watch') continue;
+      const sym = G.symbols.find(s=>s.key === p.sym); if (!sym) continue;
+      const m1 = (this.data[p.sym] || {}).M1, price = p.state === 'open' ? (m1 && m1.length ? m1[m1.length - 1].c : null) : p.exit;
+      rows.push({key, p, sym, price, pl: price == null ? null : this.rciPL(sym, {side:p.dir, entry:p.entry, price})});
+    }
+    const nOpen = rows.filter(r=>r.p.state === 'open').length, nTp = rows.filter(r=>r.p.result === 'TP').length, nSl = rows.filter(r=>r.p.result === 'SL').length;
+    const open = store.get('scanSposOpen', true);
+    let html = `<div class="st-head" data-fold="scanSposOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップのポジション（ブレイク後） 保有中 <b>${nOpen}</b> 件` +
+      (nTp + nSl ? `　決済 TP ${nTp}・SL ${nSl}` : '') +
+      `<span class="note">　1mマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。損益は今のスプレッドを引いた値。この端末に保存</span></div>`;
+    if (!open){ el.innerHTML = html; return; }
+    if (!rows.length){ el.innerHTML = html + '<div class="st-empty">なし</div>'; return; }
+    rows.sort((a, b)=>(a.p.state === 'closed') - (b.p.state === 'closed') || (b.p.closedT || b.p.brokeT) - (a.p.closedT || a.p.brokeT));
+    html += '<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>';
+    const fx = sym=>sym.digits === 3 || sym.digits === 5;
+    for (const r of rows){
+      const p = r.p, sym = r.sym, dg = sym.digits, buy = p.dir === 1, done = p.state === 'closed';
+      const dist = v=>r.price == null || done ? '' : `<span class="note">（あと ${this.pipAbs(sym, Math.abs(v - r.price))}）</span>`;
+      const v = r.pl ? r.pl.v : null, plt = v == null ? '-' : (v >= 0 ? '+' : '') + (r.pl.unit === 'pips' ? v.toFixed(1) : Math.round(v)) + r.pl.unit;
+      const state = done ? `<span class="${p.result === 'TP' ? 'sp-tp' : 'sp-sl'}">${p.result}到達</span> ${fmtJst(p.closedT)}${p.both ? '<span class="note">（同じ足でTPにも届いたためSL扱い）</span>' : ''}`
+                         : '<span class="st-wait">保有中</span>' + (p.gap ? '<span class="note">（途中の1m足が手元にないため、その間の到達は未確認）</span>' : '');
+      html += `<tr class="${done ? 'done' : ''}" data-sym="${esc(sym.key)}" data-tf="M1"><th>${esc(sym.name)}　<span class="${buy ? 'up' : 'dn'}">${buy ? '買い' : '売り'}</span></th>` +
+        `<td data-l="ZONE">${gkTFText(TF_SEC[p.ztf] / 60)}</td>` +
+        `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の足で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
+        `<td data-l="SL（フィボ1）">${(+p.sl).toFixed(dg)}${dist(p.sl)}</td>` +
+        `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
+        `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
+        `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
+        `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}${p.gone ? '<br><span class="note">※ブレイク時はセットアップの条件が外れていました</span>' : ''}</td></tr>`;
+    }
+    el.innerHTML = html + '</tbody></table>';
+  },
+  pipAbs(sym, v){ const dg = sym.digits, f = dg === 3 || dg === 5; return f ? (v * Math.pow(10, dg - 1)).toFixed(1) + 'pips' : Math.round(v * Math.pow(10, dg)) + 'pt'; },
   // ZONE接触中 × 同方向Div：ZONEの時間足から15分足までの、同じ向きのダイバージェンスが出ている時間足
   renderZoneDiv(){
     const rows = [];
@@ -3097,6 +3251,7 @@ const Scanner = {
   render(){
     if (!this.on) return;
     this.renderSetups();
+    this.renderSpos();
     this.renderRciPos();
     this.renderBacktest();
     this.renderZoneDiv();
@@ -3136,13 +3291,14 @@ function wireScan(){
   $('scanSort').onchange = ()=>{ Scanner.sortContact = $('scanSort').checked; Scanner.save(); Scanner.render(); };
   $('scanInt').onchange = ()=>{ Scanner.interval = +$('scanInt').value; Scanner.save(); Scanner.paintStatus(); Scanner.schedule(); };
   // 見出しをタップで折りたたみ
-  const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderSetups(); Scanner.renderRciPos(); Scanner.renderBacktest(); Scanner.renderZoneDiv(); return true; };
+  const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderRciPos(); Scanner.renderBacktest(); Scanner.renderZoneDiv(); return true; };
   $('scanBt').onclick = e=>{
     if (fold(e)) return;
     const tr = e.target.closest('tr.bt-row'); if (!tr) return;
     Scanner.btOpenKey = Scanner.btOpenKey === tr.dataset.key ? null : tr.dataset.key; Scanner.renderBacktest();
   };
   $('scanBt').onchange = e=>{ if (e.target.id === 'btDay' && e.target.value){ Scanner.btDay = e.target.value; Scanner.btOpenKey = null; Scanner.renderBacktest(); } };
+  $('scanSpos').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, 'M1'); };
   $('scanRci').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, tr.dataset.tf); };
   $('scanSetup').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, 'M1'); };
   $('scanZd').onclick = e=>{
