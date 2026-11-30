@@ -2344,6 +2344,13 @@ function gkSetupBlockText(b){ return `TPまでに${gkTFText(TF_SEC[b.tf] / 60)}$
 // ダイバージェンスの2点目が「ZONEに接触したあと」で「ZONEの内側寄り」か：
 //   2点目の足の時刻がZONEに初めて接触した足（ZONEの時間足）以降、かつ
 //   上昇ZONE（買い・2点目は安値）なら 2点目 ≦ ZONE上限、下降ZONE（売り・2点目は高値）なら 2点目 ≧ ZONE下限
+// 条件が外れたあとのマークを見守る間、根拠にしたダイバージェンス（時間足・向き・2点目の足が同じもの）がまだ出ているか。
+// divs：[{dtf, bull, t2}]。どれか1つでも残っていれば true。記録がない（古い形式）ときは true
+function gkSetupDivAlive(lanes, divs){
+  if (!divs || !divs.length) return true;
+  const onlyR = gkSettings().setupDiv === 'R';
+  return divs.some(g=>gkLatestDivs(lanes[g.dtf], g.bull).some(d=>d.t2 === g.t2 && (!onlyR || d.kind === 'R')));
+}
 function gkSetupDivInZone(z, dir, d){
   if (z.touchT == null || d.t2 < z.touchT) return false;
   return dir === 1 ? d.p2 <= z.st.Zonetop : d.p2 >= z.st.Zonebottom;
@@ -3058,6 +3065,7 @@ const Scanner = {
       if (!p) p = P[key] = {sym:sym.key, dir:x.dir, ztf:x.ztf, zt:x.zt, zb:x.zb, mark:x.mark, kind:x.kind, tExt:x.tExt, ext:x.ext, reasons:[], setups:[], state:'watch'};
       p.seen = now;
       const r = gkSetupReason(x); if (!p.reasons.includes(r)) p.reasons.push(r);
+      if (!(p.divs || (p.divs = [])).some(g=>g.dtf === x.dtf && g.t2 === x.d.t2)) p.divs.push({dtf:x.dtf, bull:x.dir === 1, t2:x.d.t2});
       if (!p.setups.includes(skey(x))) p.setups.push(skey(x));
       if (p.state === 'watch'){
         const lf = this.sposFibo(R[x.ztf] && R[x.ztf].lane, x.dir); if (lf) p.lastFib = lf;
@@ -3069,6 +3077,7 @@ const Scanner = {
       if (p.state === 'watch' && !present.has(key)){
         if (p.setups.some(s=>presentSetups.has(s))){ delete P[key]; continue; }            // 2点目が動いて新しいマークに置き換わった
         if (now - p.seen > this.SPOS_WATCH_MIN * 60 * 1000){ delete P[key]; continue; }      // 見守る時間を過ぎた
+        { const L = {}; for (const tf of GK_SETUP_LANE_TFS){ const rr = R[tf]; if (rr && rr.ok) L[tf] = rr.lane; } if (!gkSetupDivAlive(L, p.divs)){ delete P[key]; continue; } }   // 根拠のダイバージェンスが消えた
         if (!m1) continue;
         const r = this.sposWatch(p, m1);
         if (r && r.invalid){ delete P[key]; continue; }
