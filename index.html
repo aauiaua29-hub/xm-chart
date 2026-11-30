@@ -259,7 +259,7 @@
     <div id="scanZd"></div>
     <div id="scanSummary"></div>
     <div id="scanTable"></div>
-    <p class="note sc-legend">▲上昇 ▼下降　なし＝ZONEなし　数字＝現在値からZONEまでの距離（pips。↓はZONEが下、↑は上）　接触中＝その時間足の現在のローソク足がZONEにかかっている（初・2・3…＝このZONEへの何回目の接触か）　↑↑↑/↓↓↓＝直近の高値（安値）のあとZONEまで戻った　R_Div/H_Div＝レギュラー/ヒドゥン・ダイバージェンス（RSI14、直近2つのSH同士・SL同士。▲強気 ▼弱気。(暫定)＝まだ確定していない今の安値・高値で判定、更新で変わる）　マスをタップするとチャートを開きます</p>
+    <p class="note sc-legend">▲上昇 ▼下降　なし＝ZONEなし　数字＝現在値からZONEまでの距離（pips。↓はZONEが下、↑は上）　接触中＝その時間足の現在のローソク足がZONEにかかっている（初・2・3…＝このZONEへの何回目の接触か）　↑↑↑/↓↓↓＝直近の高値（安値）のあとZONEまで戻った　R_Div/H_Div＝レギュラー/ヒドゥン・ダイバージェンス（RSI14、暫定を含む最新2点のSH同士・SL同士。▲強気 ▼弱気。(暫定)＝まだ確定していない今の安値・高値で判定、更新で変わる）　マスをタップするとチャートを開きます</p>
   </section>
   <div id="rpSel" class="hidden">開始位置にしたいローソク足をタップ <button id="rpSelCancel">キャンセル</button></div>
   <div id="rpNote" class="hidden"></div>
@@ -1806,7 +1806,7 @@ class GKPanel {
         zone = v.Zonecount > 0 ? (e.contact ? `<b class="contact">接触中（${gkTouchLabel(e.touches)}）</b>` : '') + (mark ? ` ${mark}` : '') || 'なし' : 'なし';
         if (v.Zonecount > 0 && !e.contact && !mark) zone = '未到達';
       }
-      const dv = e.ready ? (e.div || []).concat(e.divP || []) : [];
+      const dv = e.ready ? gkShownDivs(e) : [];
       html += `<tr data-goto="gkl${i}"><th>${r.title}</th><td>${trend}</td><td>${zone}</td><td>${dv.map(x=>`<span class="${x.bull ? 'dvu' : 'dvd'}${x.prov ? ' dvp' : ''}">${gkDivLabel(x)}</span>`).join(' ') || '-'}</td></tr>`;
     });
     html += '</tbody></table>';
@@ -1818,7 +1818,7 @@ class GKPanel {
       html += `<section class="gklane" id="gkl${i}"><h3><span>${r.title}</span><small>${r.sub || ''}</small>`;
       if (!e.ready){ html += `<em style="color:${GK_COLORS.panelNone}">${esc(e.status)}</em></h3></section>`; return; }
       html += `<em style="color:${col}">ダウ: ${trend}</em></h3><table>`;
-      const dv = (e.div || []).concat(e.divP || []);
+      const dv = gkShownDivs(e);
       html += row('ダイバージェンス', dv.length ? dv.map(d=>{
         const pd = x => IsNA(x) ? '-' : (+x).toFixed(d0);
         return `<b class="${d.bull ? 'dvu' : 'dvd'}">${gkDivLabel(d)}</b> <span class="gkd">${d.prov ? d.base.replace('(暫定)', '') + ' ' + pd(d.p1) + '→暫定 ' + pd(d.p2) : d.base + ' ' + pd(d.p1) + '→' + pd(d.p2)}　RSI ${d.r1.toFixed(1)}→${d.r2.toFixed(1)}</span>`;
@@ -1947,7 +1947,7 @@ class GKPanel {
       const rsiOn = indState.rsi && indState.rsi.on && +indState.rsi.p.n === GK_RSI;
       this.engines.forEach((e, i)=>{
         if (!e.ready || !e.cfg.enabled || S.lanes[i].tf !== 'CUR') return;
-        for (const d of (e.div || []).concat(e.divP || [])){
+        for (const d of gkShownDivs(e)){
           const key = gkDivLabel(d) + d.t1 + ':' + d.t2; if (seen.has(key)) continue; seen.add(key);
           const li1 = find(d.t1), li2 = find(d.t2); if (li1 < 0 || li2 < 0) continue;
           const color = d.bull ? '#4dd0e1' : '#ff6b6b';
@@ -2370,6 +2370,9 @@ function gkSetupFind(lanes, skipped){
   return out;
 }
 // 暫定を含む最新2点のダイバージェンス：強気はSL同士、弱気はSH同士。暫定のSL（SH）があれば「暫定×その前」、なければ確定した直近2つ
+// 表示・判定に使うダイバージェンス（強気・弱気それぞれ「暫定を含む最新2点」）。
+// 暫定のSH（SL）があるときは、確定した直近2つのSH（SL）同士＝暫定から数えて3点目と2点目のダイバージェンスは使わない
+function gkShownDivs(lane){ return gkLatestDivs(lane, true).concat(gkLatestDivs(lane, false)); }
 function gkLatestDivs(lane, bull){
   if (!lane || !lane.ready) return [];
   const typ = bull ? -1 : 1, prov = (lane.provExt || []).some(x=>x.type === typ);
@@ -2831,7 +2834,7 @@ function gkScanCompute(bars, tf){
   const v = x.st, dir = v.trendDirection;
   return {ok:true, dir, hasZone:(dir === 1 || dir === -1) && v.Zonecount > 0, zt:v.Zonetop, zb:v.Zonebottom,
           contact:x.contact, reached: dir === 1 ? v.alertedL : dir === -1 ? v.alertedS : false,
-          price:bars[bars.length-1].c, touches:x.touches, div:(x.div || []).concat(x.divP || []), lane:x};
+          price:bars[bars.length-1].c, touches:x.touches, div:gkShownDivs(x), lane:x};   // 暫定を含む最新2点（チャート・セットアップと同じ）
 }
 const GK_ZD_TFS = ['D1','H4','H1','M30','M15'];   // ZONE接触×同方向Div の対象（上位→下位）
 const Scanner = {
