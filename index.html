@@ -572,6 +572,7 @@ const GK_DEFAULTS = {
   lanes:[gkLaneDefaults('CUR'), gkLaneDefaults('H1'), gkLaneDefaults('H4')],
   panel:true, watermark:true, toast:true, swingLabels:true, swingHistory:true, divLines:true, mtfDivPts:true, mtfDivTfs:{M5:true, M15:true, M30:true, H1:true, H4:true, D1:true}, setupMarks:true, dowSigns:true,
   pivotMode:'zigzag', stPeriod:20, stMult:1, stLine:true, zoneCloseInv:false,   // SH/SLの判定方式（全時間足・全銘柄共通）
+  setupDiv:'RH',   // セットアップに使うダイバージェンス：'RH'＝レギュラー＋ヒドゥン、'R'＝レギュラーだけ
 };
 let GKS = null;   // 設定（端末ごとに保存）
 function gkSettings(){
@@ -2353,14 +2354,14 @@ function gkSetupDivInZone(z, dir, d){
 //       ③ 現在値〜TPの間に上位足の逆方向ZONEがない（gkSetupBlocker）
 // skipped（省略可）：③で外したもの {ztf, dir, blk, divs} を入れる
 function gkSetupFind(lanes, skipped){
-  const out = [];
+  const out = [], onlyR = gkSettings().setupDiv === 'R';   // 設定でレギュラーだけにできる
   for (const ztf of GK_SETUP_ZONE_TFS){
     const z = lanes[ztf]; if (!z || !z.ready || !z.contact) continue;
     const dir = z.st.trendDirection; if (dir !== 1 && dir !== -1) continue;
     const hits = [];
     for (const dtf of gkSetupDivTfs(ztf)){
       const e = lanes[dtf]; if (!e || !e.ready) continue;
-      for (const d of gkLatestDivs(e, dir === 1)) if (gkSetupDivInZone(z, dir, d)) hits.push({dtf, d});
+      for (const d of gkLatestDivs(e, dir === 1)) if ((!onlyR || d.kind === 'R') && gkSetupDivInZone(z, dir, d)) hits.push({dtf, d});
     }
     if (!hits.length) continue;
     const blk = gkSetupBlocker(lanes, ztf, dir);
@@ -2619,11 +2620,22 @@ function gkBuildSettings(box, onChange){
   const zn = document.createElement('p'); zn.className = 'note'; zn.style.margin = '6px 0 0';
   zn.textContent = 'オフ（元のGK_ZONE）：足全体（ヒゲも含む）がZONEの外に出た確定足があれば無効。オン：それに加えて、確定足の終値がZONEの外側（上昇ZONEは下端より下、下降ZONEは上端より上）なら無効。形成中の足では無効にしません。';
   fz.append(rz, zn); wrap.appendChild(fz);
+  // セットアップに使うダイバージェンスの種類（全銘柄共通。通知とも連動）
+  const fsd = document.createElement('fieldset'); fsd.innerHTML = '<legend>セットアップのダイバージェンス（全銘柄共通）</legend>';
+  const rsd = document.createElement('div'); rsd.className = 'gkrow';
+  const lsd = document.createElement('label'); lsd.className = 'chip'; lsd.textContent = '種類 ';
+  const ssd = document.createElement('select');
+  ssd.innerHTML = '<option value="RH">レギュラー＋ヒドゥン（R_Div・H_Div）</option><option value="R">レギュラーだけ（R_Div）</option>';
+  ssd.value = S.setupDiv === 'R' ? 'R' : 'RH'; ssd.onchange = ()=>{ S.setupDiv = ssd.value; gkSave(); onChange(); };
+  lsd.appendChild(ssd); rsd.appendChild(lsd);
+  const nsd = document.createElement('p'); nsd.className = 'note'; nsd.style.margin = '6px 0 0';
+  nsd.textContent = '一覧のセットアップ・1mチャートのマーク・Discordの通知（連動中）・セットアップのポジションに反映します。チャートのダイバージェンス表示や「ZONE接触×同方向Div」の一覧は変わりません。';
+  fsd.append(rsd, nsd); wrap.appendChild(fsd);
   // VPSの通知（Discord）との連動
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップのダイバージェンスの種類。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -2984,7 +2996,7 @@ const Scanner = {
     }
     const wait = rows.filter(r=>r.x.status === 'OK' && !r.x.brokeT).length;
     const open = store.get('scanSetupOpen', true);
-    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1D/4H/1H/30m/15mのZONEに接触中 × ZONEの時間足〜5mで同じ向きのダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
+    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1D/4H/1H/30m/15mのZONEに接触中 × ZONEの時間足〜5mで同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
     // TPまでの障害で外したもの（参考）
     const sk = [];
     for (const s of G.symbols) for (const x of (this.setupSkips[s.key] || [])) sk.push(`${esc(s.name)} ${gkTFText(TF_SEC[x.ztf] / 60)}${x.dir === 1 ? '↑買い' : '↓売り'}（${gkSetupBlockText(x.blk)} ${(+x.blk.zb).toFixed(s.digits)}～${(+x.blk.zt).toFixed(s.digits)}・TP ${(+x.blk.tp).toFixed(s.digits)}）`);
@@ -3289,7 +3301,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
