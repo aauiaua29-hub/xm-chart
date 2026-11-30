@@ -2319,10 +2319,12 @@ function gkLaneCompute(bars, tf){
   return e;
 }
 
-/* ---------- セットアップ：1H/4HのZONEに接触中 × 5m/15m/30mで同じ向きのダイバージェンス（2点目はZONE接触後・ZONEの内側寄り） × TPまでに上位足の逆方向ZONEなし → 1mのマーク価格 ---------- */
-const GK_SETUP_ZONE_TFS = ['H1','H4'], GK_SETUP_DIV_TFS = ['M5','M15','M30'], GK_SETUP_BLOCK_TFS = ['H4','D1'];
-const GK_SETUP_LANE_TFS = GK_SETUP_ZONE_TFS.concat(GK_SETUP_DIV_TFS, ['D1']);
-// TP（ZONEの時間足のフィボ0）までの障害：ZONEの時間足より上の時間足（1H→4H・1D、4H→1D）の逆方向のZONEが、
+/* ---------- セットアップ：1D/4H/1H/30m/15mのZONEに接触中 × ZONEの時間足〜5mで同じ向きのダイバージェンス（2点目はZONE接触後・ZONEの内側寄り） × TPまでに上位足の逆方向ZONEなし → 1mのマーク価格 ---------- */
+// ZONE：1D/4H/1H/30m/15m（一覧の「ZONE接触×同方向Div」と同じ）、ダイバージェンス：ZONEの時間足〜5m、TPまでの障害：ZONEの時間足より上
+const GK_SETUP_ZONE_TFS = ['D1','H4','H1','M30','M15'], GK_SETUP_BLOCK_TFS = ['M30','H1','H4','D1'];
+const GK_SETUP_LANE_TFS = ['M5','M15','M30','H1','H4','D1'];
+function gkSetupDivTfs(ztf){ const zi = TIMEFRAMES.indexOf(ztf); return GK_SETUP_LANE_TFS.filter(tf=>TIMEFRAMES.indexOf(tf) <= zi).reverse(); }
+// TP（ZONEの時間足のフィボ0）までの障害：ZONEの時間足より上の時間足（30m〜1Dのうち。例：1H→4H・1D）の逆方向のZONEが、
 // 現在値〜TPの間に一部でもかかっていれば、その時間足とZONEを返す（なければ null）。TPちょうどに接する（端が同じ）ものは障害にしない
 function gkSetupBlocker(lanes, ztf, dir){
   const z = lanes[ztf], v = z.st, tp = dir === 1 ? v.alerttakane : v.alertyasune;
@@ -2356,7 +2358,7 @@ function gkSetupFind(lanes, skipped){
     const z = lanes[ztf]; if (!z || !z.ready || !z.contact) continue;
     const dir = z.st.trendDirection; if (dir !== 1 && dir !== -1) continue;
     const hits = [];
-    for (const dtf of GK_SETUP_DIV_TFS){
+    for (const dtf of gkSetupDivTfs(ztf)){
       const e = lanes[dtf]; if (!e || !e.ready) continue;
       for (const d of gkLatestDivs(e, dir === 1)) if (gkSetupDivInZone(z, dir, d)) hits.push({dtf, d});
     }
@@ -2616,7 +2618,7 @@ function gkBuildSettings(box, onChange){
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、RCI×パーフェクトオーダーの数値。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -2627,7 +2629,7 @@ function gkBuildSettings(box, onChange){
             chk(S,'divLines','ダイバージェンスライン（「現在足」の系統のみ。RSI14を表示中はRSIの段にも）'),
             chk(S,'mtfDivPts','他の時間足（5m〜1D）の暫定ダイバージェンスの2点目をチャートに表示'),
             chk(S,'dowSigns','ダウ転換サイン（チャートの時間足のみ。▲上昇転換 ▼下降転換）'),
-            chk(S,'setupMarks','セットアップの1mマーク（1H/4H ZONE接触中＋5m/15m/30m同方向Div。1mチャートで表示）'));
+            chk(S,'setupMarks','セットアップの1mマーク（1D〜15mのZONE接触中＋その時間足〜5mの同方向Div。1mチャートで表示）'));
   // 他の時間足の暫定ダイバージェンス：表示する時間足
   const r7 = document.createElement('div'); r7.className = 'gkrow';
   const l7 = document.createElement('span'); l7.className = 'note'; l7.textContent = '2点目を表示する時間足：';
@@ -2906,7 +2908,7 @@ const Scanner = {
       }
       // スプレッド（ポイント）
       for (const x of Object.values(live)) if (x && x.sp != null && isFinite(+x.sp)){ this.spread[s.key] = +x.sp; break; }
-      // セットアップ：1H/4HのZONEに接触中 × 5m/15m/30mで同じ向きのDiv（2点目はZONE接触後・内側寄り） × TPまでに上位足の逆ZONEなし → 1mのマーク
+      // セットアップ：1D〜15mのZONEに接触中 × その時間足〜5mで同じ向きのDiv（2点目はZONE接触後・内側寄り） × TPまでに上位足の逆ZONEなし → 1mのマーク
       const lanes = {}; for (const tf of GK_SETUP_LANE_TFS){ const r = this.results[s.key][tf]; if (r && r.ok) lanes[tf] = r.lane; }
       const skipped = []; const found = gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
       // 1m：セットアップがあるとき・ブレイク後のポジション（またはブレイク待ちのマーク）を見ているとき
@@ -2977,7 +2979,7 @@ const Scanner = {
     }
     const wait = rows.filter(r=>r.x.status === 'OK' && !r.x.brokeT).length;
     const open = store.get('scanSetupOpen', true);
-    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1H/4HのZONEに接触中 × 5m/15m/30mで同じ向きのダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間に上位足（1H→4H・1D、4H→1D）の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
+    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1D/4H/1H/30m/15mのZONEに接触中 × ZONEの時間足〜5mで同じ向きのダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
     // TPまでの障害で外したもの（参考）
     const sk = [];
     for (const s of G.symbols) for (const x of (this.setupSkips[s.key] || [])) sk.push(`${esc(s.name)} ${gkTFText(TF_SEC[x.ztf] / 60)}${x.dir === 1 ? '↑買い' : '↓売り'}（${gkSetupBlockText(x.blk)} ${(+x.blk.zb).toFixed(s.digits)}～${(+x.blk.zt).toFixed(s.digits)}・TP ${(+x.blk.tp).toFixed(s.digits)}）`);
