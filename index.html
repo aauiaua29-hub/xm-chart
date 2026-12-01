@@ -573,6 +573,7 @@ const GK_DEFAULTS = {
   panel:true, watermark:true, toast:true, swingLabels:true, swingHistory:true, divLines:true, mtfDivPts:true, mtfDivTfs:{M5:true, M15:true, M30:true, H1:true, H4:true, D1:true}, setupMarks:true, dowSigns:true,
   pivotMode:'zigzag', stPeriod:20, stMult:1, stLine:true, zoneCloseInv:false,   // SH/SLの判定方式（全時間足・全銘柄共通）
   setupDiv:'RH',   // セットアップに使うダイバージェンス：'RH'＝レギュラー＋ヒドゥン、'R'＝レギュラーだけ
+  riskAmt:0,       // ロット計算の許容損失（口座通貨。0＝計算しない）
 };
 let GKS = null;   // 設定（端末ごとに保存）
 function gkSettings(){
@@ -2346,6 +2347,31 @@ function gkSetupBlockText(b){ return `TPまでに${gkTFText(TF_SEC[b.tf] / 60)}$
 //   上昇ZONE（買い・2点目は安値）なら 2点目 ≦ ZONE上限、下降ZONE（売り・2点目は高値）なら 2点目 ≧ ZONE下限
 // 条件が外れたあとのマークを見守る間、根拠にしたダイバージェンス（時間足・向き・2点目の足が同じもの）がまだ出ているか。
 // divs：[{dtf, bull, t2}]。どれか1つでも残っていれば true。記録がない（古い形式）ときは true
+/* ---------- ロット計算：SL到達時の損失（エントリー〜SLの幅＋スプレッド）が許容損失以下になる最大のロット ----------
+ * spec：EAが送る銘柄の取引条件 {tv:1ロットで1ティック動いたときの損失（口座通貨）, ts:ティックの大きさ, pt:ポイント, vmin, vmax, vstep}
+ * spreadPts：スプレッド（ポイント）。risk：許容損失（口座通貨）
+ * 戻り値：{lots, loss（そのロットでSL到達時の損失）, perLot（1ロットあたりの損失）, under（最小ロットでも許容損失を超える）, minLoss, capped（最大ロットで頭打ち）}。計算できなければ null */
+function gkLotSize(spec, entry, sl, spreadPts, risk){
+  if (!spec || !(+spec.tv > 0) || !(+spec.ts > 0) || !(+risk > 0) || entry == null || sl == null) return null;
+  const dist = Math.abs(entry - sl) + (spreadPts > 0 && +spec.pt > 0 ? spreadPts * spec.pt : 0);
+  const perLot = dist / spec.ts * spec.tv; if (!(perLot > 0)) return null;
+  const step = +spec.vstep > 0 ? +spec.vstep : 0.01, dec = Math.max(0, Math.min(4, Math.ceil(-Math.log10(step) - 1e-9)));
+  let lots = +(Math.floor(risk / perLot / step + 1e-9) * step).toFixed(dec);
+  const vmin = +spec.vmin > 0 ? +spec.vmin : step, capped = +spec.vmax > 0 && lots > +spec.vmax;
+  if (capped) lots = +spec.vmax;
+  if (lots < vmin - 1e-9) return {lots:0, loss:0, perLot, under:true, minLoss:vmin * perLot, vmin, dec};
+  return {lots, loss:lots * perLot, perLot, under:false, capped, dec};
+}
+// 口座通貨の金額（JPYは「円」、それ以外は通貨コード）
+function gkMoney(v, cur){
+  const jpy = !cur || cur === 'JPY', a = Math.abs(v), s = v < 0 ? '-' : v > 0 ? '+' : '';
+  return s + (jpy ? Math.round(a).toLocaleString('ja-JP') + '円' : a.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' ' + cur);
+}
+function gkLotText(r, cur){
+  if (!r) return '';
+  if (r.under) return `最小${r.vmin}ロットでもSL到達で約${gkMoney(-r.minLoss, cur)}（許容損失を超えます）`;
+  return `**${r.lots.toFixed(r.dec)}**ロット（SL到達で約${gkMoney(-r.loss, cur)}）` + (r.capped ? '※最大ロット' : '');
+}
 function gkSetupDivAlive(lanes, divs){
   if (!divs || !divs.length) return true;
   const onlyR = gkSettings().setupDiv === 'R';
@@ -2638,11 +2664,21 @@ function gkBuildSettings(box, onChange){
   const nsd = document.createElement('p'); nsd.className = 'note'; nsd.style.margin = '6px 0 0';
   nsd.textContent = '一覧のセットアップ・1mチャートのマーク・Discordの通知（連動中）・セットアップのポジションに反映します。チャートのダイバージェンス表示や「ZONE接触×同方向Div」の一覧は変わりません。';
   fsd.append(rsd, nsd); wrap.appendChild(fsd);
+  // ロット計算（許容損失）
+  const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
+  const rl = document.createElement('div'); rl.className = 'gkrow';
+  const ll = document.createElement('label'); ll.className = 'chip'; ll.textContent = '許容損失 ';
+  const il = document.createElement('input'); il.type = 'number'; il.min = 0; il.step = 1000; il.value = +S.riskAmt || 0; il.inputMode = 'numeric'; il.style.width = '110px';
+  il.onchange = ()=>{ const v = parseFloat(il.value); if (!(v >= 0)){ il.value = +S.riskAmt || 0; return; } S.riskAmt = v; gkSave(); onChange(); };
+  ll.append(il, document.createTextNode(' ' + (G.currency && G.currency !== 'JPY' ? G.currency : '円'))); rl.appendChild(ll);
+  const nl = document.createElement('p'); nl.className = 'note'; nl.style.margin = '6px 0 0';
+  nl.textContent = 'SL（ZONEの時間足のフィボ1）に届いたときの損失（エントリー〜SLの幅＋今のスプレッド）がこの金額以下になる最大のロット（MT5のロットの刻みで切り捨て）を、一覧のセットアップ・ポジションとDiscordの通知に出します。0なら出しません。EAが1.40以降である必要があります（ティック価値などを送るため）。発注はしません。';
+  rl.appendChild(document.createElement('span')); fl.append(rl, nl); wrap.appendChild(fl);
   // VPSの通知（Discord）との連動
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップのダイバージェンスの種類。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップのダイバージェンスの種類、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -2897,6 +2933,7 @@ const Scanner = {
     if (!G.src || this.loading) return;
     const seq = ++this.seq; this.loading = true; this.paintStatus('更新中…');
     this.sposFetch().then(()=>{ if (seq === this.seq) this.renderSoon(); });
+    if (!G.demo) Firebase.get('/meta').then(m=>{ for (const s of G.symbols) if (m && m[s.key]) s.spec = specOf(m[s.key]); }).catch(()=>{});   // ティック価値は為替で変わる
     const syms = G.symbols, jobs = [];
     // 表示する時間足＋セットアップ判定に使う時間足（1H・4H・5m・15m）。1mはセットアップ候補の銘柄だけ
     // RCIポジション：表示する時間足ごとにRCIサインを判定（ZONEを見る上の時間足も読む）
@@ -2996,8 +3033,9 @@ const Scanner = {
       const grp = new Map();
       for (const x of list){
         const key = x.status === 'OK' ? x.dir + ':' + x.mark + ':' + x.k : x.dir + ':' + x.status;
-        if (!grp.has(key)) grp.set(key, {x, reasons:[]});
+        if (!grp.has(key)) grp.set(key, {x, reasons:[], ztfs:[]});
         const r = gkSetupReason(x); if (!grp.get(key).reasons.includes(r)) grp.get(key).reasons.push(r);
+        if (!grp.get(key).ztfs.includes(x.ztf)) grp.get(key).ztfs.push(x.ztf);
       }
       for (const g of grp.values()) rows.push({sym:s, ...g});
     }
@@ -3010,7 +3048,8 @@ const Scanner = {
     if (sk.length && open) html += `<div class="st-empty">TPまでの障害で対象外：${sk.join('、')}</div>`;
     if (!open){ $('scanSetup').innerHTML = html; return; }
     if (!rows.length){ $('scanSetup').innerHTML = html + '<div class="st-empty">該当なし</div>'; return; }
-    html += '<table><thead><tr><th>銘柄・方向</th><th>1mマーク</th><th>状態</th><th>現在値まで</th><th>根拠</th></tr></thead><tbody>';
+    const risk = +gkSettings().riskAmt || 0;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>1mマーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>根拠</th></tr></thead><tbody>`;
     rows.sort((a, b)=>(!!a.x.brokeT - !!b.x.brokeT) || a.sym.order - b.sym.order);
     for (const r of rows){
       const x = r.x, sym = r.sym, dg = sym.digits, sell = x.dir === -1;
@@ -3022,7 +3061,10 @@ const Scanner = {
         const dv = (sell ? x.price - x.mark : x.mark - x.price) * mul;   // 正：まだブレイクしていない側
         dist = (unit === 'pips' ? dv.toFixed(1) : Math.round(dv)) + unit;
       }
-      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="1mマーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td><td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
+      // ロット：エントリー＝1mマーク、SL＝ZONEの時間足のフィボ1（今の値）。ZONEの時間足ごと
+      let lot = '';
+      if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir); const l = f && gkLotSize(sym.spec, x.mark, f.sl, this.spread[sym.key], risk); return `${gkTFText(TF_SEC[ztf] / 60)} ` + (!sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)); }).join('<br>')}</td>`;
+      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="1mマーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     $('scanSetup').innerHTML = html + '</tbody></table>';
   },
@@ -3050,6 +3092,8 @@ const Scanner = {
     const f = gkSposFiboAt(d, p.ztf, p.dir, brokeT, m1) || p.lastFib;   // 計算できないときは最後に見えたときの値
     if (!f){ delete this.spos[key]; return; }
     Object.assign(p, {state:'open', brokeT, entry: i >= 0 ? m1[i].c : p.mark, sl:f.sl, tp:f.tp, chk:brokeT, openedAt:Date.now()});
+    const l = gkLotSize(sym.spec, p.entry, p.sl, this.spread[sym.key], +gkSettings().riskAmt || 0);   // ブレイク時点の許容損失・スプレッドで
+    if (l){ if (l.under) p.lotUnder = true; else { p.lots = +l.lots.toFixed(l.dec); p.lotLoss = l.loss; } }
     gkSposCheck(p, m1);
   },
   sposCheck(p, m1){ return gkSposCheck(p, m1); },
@@ -3108,7 +3152,8 @@ const Scanner = {
     if (!open){ el.innerHTML = html; return; }
     if (!rows.length){ el.innerHTML = html + `<div class="st-empty">なし${!G.demo && this.sposRemote && !this.sposRemote._updated ? '（VPSの通知プログラムからの記録がまだありません。config.json の dbSecret を設定してください）' : ''}</div>`; return; }
     rows.sort((a, b)=>(a.p.state === 'closed') - (b.p.state === 'closed') || (b.p.closedT || b.p.brokeT) - (a.p.closedT || a.p.brokeT));
-    html += '<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>';
+    const anyLot = rows.some(r=>r.p.lots > 0 || r.p.lotUnder);
+    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th>${anyLot ? '<th>ロット</th>' : ''}<th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
     for (const r of rows){
       const p = r.p, sym = r.sym, dg = sym.digits, buy = p.dir === 1, done = p.state === 'closed';
@@ -3121,11 +3166,21 @@ const Scanner = {
         `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の足で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
         `<td data-l="SL（フィボ1）">${(+p.sl).toFixed(dg)}${dist(p.sl)}</td>` +
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
+        (anyLot ? `<td data-l="ロット">${p.lots > 0 ? '<b>' + (+p.lots) + '</b>' + (p.lotLoss ? `<span class="note">（SL到達で約${gkMoney(-p.lotLoss, G.currency).slice(1)}）</span>` : '') : p.lotUnder ? '<span class="note">最小ロットでも許容損失超え</span>' : '–'}</td>` : '') +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
-        `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
+        `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${(()=>{ const m = p.lots > 0 ? this.plMoney(sym, p.dir, p.entry, r.price, +p.lots) : null; return m == null ? '' : `<span class="note">（${gkMoney(m, G.currency)}）</span>`; })()}${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
         `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     el.innerHTML = html + '</tbody></table>';
+  },
+  lotHtml(l){
+    if (l.under) return `<span class="pl-m">最小${l.vmin}でも約${gkMoney(-l.minLoss, G.currency).slice(1)}の損失</span>`;
+    return `<b>${l.lots.toFixed(l.dec)}</b><span class="note">（SL到達で約${gkMoney(-l.loss, G.currency).slice(1)}${l.capped ? '・最大ロット' : ''}）</span>`;
+  },
+  // 金額の損益（ロットがあるとき）：価格差×向き−スプレッドを、ティック価値で口座通貨に
+  plMoney(sym, side, entry, price, lots){
+    const sp = sym.spec, spr = this.spread[sym.key]; if (!sp || !(lots > 0) || price == null) return null;
+    return ((price - entry) * side - (spr != null ? spr * sp.pt : 0)) / sp.ts * sp.tv * lots;
   },
   pipAbs(sym, v){ const dg = sym.digits, f = dg === 3 || dg === 5; return f ? (v * Math.pow(10, dg - 1)).toFixed(1) + 'pips' : Math.round(v * Math.pow(10, dg)) + 'pt'; },
   // ZONE接触中 × 同方向Div：ZONEの時間足から15分足までの、同じ向きのダイバージェンスが出ている時間足
@@ -3311,7 +3366,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
@@ -3447,7 +3502,7 @@ const Firebase = {
   },
   async symbols(){
     const m = await this.get('/meta') || {};
-    return Object.entries(m).map(([key,v])=>({key, name:v.name||key, digits:v.digits ?? 5, order:v.order ?? 99}))
+    return Object.entries(m).map(([key,v])=>({key, name:v.name||key, digits:v.digits ?? 5, order:v.order ?? 99, spec:specOf(v)}))
       .sort((a,b)=>a.order-b.order);
   },
   async status(){ return await this.get('/status') || {}; },
@@ -3523,10 +3578,11 @@ function setPath(st, segs, val){
  * 1分足を1本の系列として作り、各時間足はそこから集計（MT5と同じく時間足どうしの値が一致する） */
 const Demo = {
   syms:[
-    {key:'USDJPY', name:'USDJPY', digits:3, base:154.20, vol:0.012},
-    {key:'EURUSD', name:'EURUSD', digits:5, base:1.0845, vol:0.00008},
-    {key:'GBPJPY', name:'GBPJPY', digits:3, base:196.50, vol:0.018},
-    {key:'GOLD',   name:'GOLD',   digits:2, base:2650.0, vol:0.55},
+    // spec：ロット計算用の取引条件（円口座を想定した見本の値）
+    {key:'USDJPY', name:'USDJPY', digits:3, base:154.20, vol:0.012, spec:{tv:100, ts:0.001, pt:0.001, vmin:0.01, vmax:50, vstep:0.01}},
+    {key:'EURUSD', name:'EURUSD', digits:5, base:1.0845, vol:0.00008, spec:{tv:155, ts:0.00001, pt:0.00001, vmin:0.01, vmax:50, vstep:0.01}},
+    {key:'GBPJPY', name:'GBPJPY', digits:3, base:196.50, vol:0.018, spec:{tv:100, ts:0.001, pt:0.001, vmin:0.01, vmax:50, vstep:0.01}},
+    {key:'GOLD',   name:'GOLD',   digits:2, base:2650.0, vol:0.55, spec:{tv:155, ts:0.01, pt:0.01, vmin:0.01, vmax:50, vstep:0.01}},
   ],
   DAYS:120, offset:7200, base:{}, timers:new Set(),
   rng(seed){ return ()=>{ seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed>>>15, 1|seed);
@@ -3568,7 +3624,7 @@ const Demo = {
     return out.reverse();
   },
   async symbols(){ return this.syms; },
-  async status(){ return {updated: Math.floor(Date.now()/1000), serverOffset: this.offset}; },
+  async status(){ return {updated: Math.floor(Date.now()/1000), serverOffset: this.offset, currency:'JPY'}; },
   async history(key, tf, n){ return this.aggregate(key, tf, n); },
   subscribe(key, tf, onBar){
     const s = this.syms.find(x=>x.key===key);
@@ -3606,6 +3662,8 @@ function fmtSpread(sp, digits){
   if (sp == null || !isFinite(sp)) return '-';
   return digits === 3 || digits === 5 ? (sp/10).toFixed(1) + ' pips' : sp + ' pt';
 }
+// 銘柄の取引条件（ロット計算用。EA 1.40以降が /meta に送る）
+function specOf(v){ return v && +v.tv > 0 && +v.ts > 0 ? {tv:+v.tv, ts:+v.ts, pt:+v.pt || +v.ts, vmin:+v.vmin || 0.01, vmax:+v.vmax || 0, vstep:+v.vstep || 0.01} : null; }
 function esc(s){ return String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 /* =====================================================================
@@ -4071,6 +4129,7 @@ async function refreshStatus(){
   try{
     const s = await G.src.status();
     if (s.updated) G.lastBeat = +s.updated;
+    if (s.currency) G.currency = s.currency;   // 口座通貨（EA 1.40以降）
     if (s.serverOffset != null && +s.serverOffset !== G.serverOffset){
       G.serverOffset = +s.serverOffset; if (G.tz === 'jst') panels.forEach(p=>p.schedule(true));
     }
