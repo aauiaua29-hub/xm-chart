@@ -3062,7 +3062,7 @@ const Scanner = {
       if (x.status !== 'OK') continue;
       const key = [sym.key, x.dir, x.mark, x.tExt, x.ztf].join('|'); present.add(key);
       let p = P[key];
-      if (!p) p = P[key] = {sym:sym.key, dir:x.dir, ztf:x.ztf, zt:x.zt, zb:x.zb, mark:x.mark, kind:x.kind, tExt:x.tExt, ext:x.ext, reasons:[], setups:[], state:'watch'};
+      if (!p) p = P[key] = {sym:sym.key, dir:x.dir, ztf:x.ztf, zt:x.zt, zb:x.zb, mark:x.mark, kind:x.kind, tExt:x.tExt, ext:x.ext, reasons:[], setups:[], state:'watch', noticed:!x.brokeT};   // 見つけた時点ですでにブレイク済みなら noticed:false
       p.seen = now;
       const r = gkSetupReason(x); if (!p.reasons.includes(r)) p.reasons.push(r);
       if (!(p.divs || (p.divs = [])).some(g=>g.dtf === x.dtf && g.t2 === x.d.t2)) p.divs.push({dtf:x.dtf, bull:x.dir === 1, t2:x.d.t2});
@@ -3092,6 +3092,7 @@ const Scanner = {
     const rows = [], src = G.demo ? this.sposAll() : (this.sposRemote || {});
     for (const [key, p] of Object.entries(src)){
       if (key.startsWith('_') || !p || p.state === 'watch' || !p.sym) continue;
+      if (p.noticed === false || p.gone) continue;   // 見つけた時点でブレイク済み・ブレイク時に条件が外れていたものは表示しない
       const sym = G.symbols.find(s=>s.key === p.sym); if (!sym) continue;
       const m1 = (this.data[p.sym] || {}).M1, R = Object.values(this.results[p.sym] || {}).find(r=>r && r.ok);
       const price = p.state === 'open' ? (m1 && m1.length ? m1[m1.length - 1].c : R ? R.price : null) : p.exit;
@@ -3101,7 +3102,7 @@ const Scanner = {
     const open = store.get('scanSposOpen', true);
     let html = `<div class="st-head" data-fold="scanSposOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップのポジション（ブレイク後） 保有中 <b>${nOpen}</b> 件` +
       (nTp + nSl ? `　決済 TP ${nTp}・SL ${nSl}` : '') +
-      `<span class="note">　1mマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。損益は今のスプレッドを引いた値。` +
+      `<span class="note">　1mマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。見つけた時点ですでにブレイク済みのもの・ブレイク時にセットアップの条件が外れていたものは表示しません。損益は今のスプレッドを引いた値。` +
       (G.demo ? 'デモはこの端末で判定' : 'VPSの通知プログラムが24時間判定した記録' + (this.sposRemote && this.sposRemote._updated ? `（最終記録 ${fmtJst(+this.sposRemote._updated + G.serverOffset).split(' ')[1]}）` : '')) + '</span></div>' +
       (!G.demo && this.sposErr ? `<div class="st-empty warn">${esc(this.sposErr)}</div>` : '');
     if (!open){ el.innerHTML = html; return; }
@@ -3122,7 +3123,7 @@ const Scanner = {
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
         `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
-        `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}${p.gone ? '<br><span class="note">※ブレイク時はセットアップの条件が外れていました</span>' : ''}${p.noticed === false ? '<br><span class="note">※ブレイクの通知なし（見つけた時点ですでにブレイク済み）</span>' : ''}</td></tr>`;
+        `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     el.innerHTML = html + '</tbody></table>';
   },
