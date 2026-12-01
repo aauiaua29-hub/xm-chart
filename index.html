@@ -2231,18 +2231,31 @@ class GKPanel {
           if (xp != null && ye != null && xp >= 0 && xp <= W){      // 2点目の足に○
             ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(xp, ye, small ? 4 : 5, 0, Math.PI * 2); ctx.stroke();
           }
-          const head = `${q.dir === -1 ? '売り' : '買い'}ライン ${(+q.mark).toFixed(dg)}（${q.kind}）` + (q.brokeT ? `　ブレイク済 ${fmtJst(q.brokeT).split(' ')[1]}` : '　待機中');
-          const lines = [head, ...q.reasons];
-          ctx.font = `bold ${fs}px sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
-          const tw = Math.max(...lines.map(t=>ctx.measureText(t).width)), lh = fs + 3, bh = lh * lines.length + 4;
+          // 右端（建玉・Askなどの価格ラベルの分はあける）から左に向けて置く。画面が狭いときは短い表記・小さい文字
+          const rx = W - (small ? 44 : 75), avail = Math.max(60, rx - 6);
+          let lines = [`${q.dir === -1 ? '売り' : '買い'}ライン ${(+q.mark).toFixed(dg)}（${q.kind}）` + (q.brokeT ? `　ブレイク済 ${fmtJst(q.brokeT).split(' ')[1]}` : '　待機中'), ...q.reasons];
+          let f0 = fs, f1 = fs - 1;
+          const width = ()=>{ let w = 0; lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; w = Math.max(w, ctx.measureText(t).width); }); return w; };
+          if (small || width() > avail){
+            // 短い表記：「買 59382.45 直前SH 済10:32」「30m↑(2)・5m▲R?」（? は暫定）。根拠は1行に2つまで
+            const kind = q.kind.replace(/^1m/, '').replace('直前の', '直前');
+            const rs = q.reasons.map(r=>r.replace(/接触中\(([^)]*)\)/, '($1)').replace('_Div(暫定)', '?').replace('_Div', ''));
+            const rl = []; for (let i = 0; i < rs.length; i += 2) rl.push(rs.slice(i, i + 2).join(' / '));
+            lines = [`${q.dir === -1 ? '売' : '買'} ${(+q.mark).toFixed(dg)} ${kind} ` + (q.brokeT ? `済${fmtJst(q.brokeT).split(' ')[1]}` : '待機'), ...rl];
+            f0 = small ? 10 : fs; f1 = small ? 9 : fs - 1;
+            if (width() > avail){ f0 = 9; f1 = 8; }
+          }
+          // それでも入らない行は末尾を「…」で切る
+          lines = lines.map((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; if (ctx.measureText(t).width <= avail) return t; while (t.length > 1 && ctx.measureText(t + '…').width > avail) t = t.slice(0, -1); return t + '…'; });
+          ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+          const tw = width(), lh = f0 + 3, bh = lh * lines.length + 4;
           // 売りは線の下、買いは線の上に置く（重なればずらす）
           let top = q.dir === -1 ? y + 4 : y - 4 - bh;
           for (let t = 0; t < 6 && usedY.some(u=>top < u.b && top + bh > u.t); t++) top += q.dir === -1 ? bh + 2 : -(bh + 2);
           usedY.push({t:top, b:top + bh});
-          const rx = W - 75;
           ctx.fillStyle = 'rgba(15,17,21,.85)'; ctx.fillRect(rx - tw - 8, top, tw + 12, bh);
           ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(rx - tw - 8 + .5, top + .5, tw + 11, bh - 1);
-          lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? fs - 1 : fs}px sans-serif`; ctx.fillStyle = i ? '#c9ced6' : col; ctx.fillText(t, rx, top + 2 + lh * (i + 1) - 3); });
+          lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; ctx.fillStyle = i ? '#c9ced6' : col; ctx.fillText(t, rx, top + 2 + lh * (i + 1) - 3); });
         }
         ctx.restore();
         ctx.font = `${small ? 10 : 12}px sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
@@ -2382,8 +2395,8 @@ function gkSetupDivInZone(z, dir, d){
   return dir === 1 ? d.p2 <= z.st.Zonetop : d.p2 >= z.st.Zonebottom;
 }
 // lanes：{時間足: gkLaneCompute の結果}。上昇ZONE（dir=1）×強気Div ＝ 買い、下降ZONE（dir=-1）×弱気Div ＝ 売り
-// 条件：① 1H/4Hの今のZONE（有効中）に、その時間足の今の足が接触中
-//       ② 5m/15m/30mで同じ向きのダイバージェンス（暫定を含む最新2点）。2点目はZONE接触後・ZONEの内側寄り（gkSetupDivInZone）
+// 条件：① 1D/4H/1H/30m/15mの今のZONE（有効中）に、その時間足の今の足が接触中
+//       ② ZONEの時間足〜5mで同じ向きのダイバージェンス（暫定を含む最新2点）。2点目はZONE接触後・ZONEの内側寄り（gkSetupDivInZone）
 //       ③ 現在値〜TPの間に上位足の逆方向ZONEがない（gkSetupBlocker）
 // skipped（省略可）：③で外したもの {ztf, dir, blk, divs} を入れる
 function gkSetupFind(lanes, skipped){
@@ -2689,7 +2702,7 @@ function gkBuildSettings(box, onChange){
             chk(S,'divLines','ダイバージェンスライン（「現在足」の系統のみ。RSI14を表示中はRSIの段にも）'),
             chk(S,'mtfDivPts','他の時間足（5m〜1D）の暫定ダイバージェンスの2点目をチャートに表示'),
             chk(S,'dowSigns','ダウ転換サイン（チャートの時間足のみ。▲上昇転換 ▼下降転換）'),
-            chk(S,'setupMarks','セットアップの1mマーク（1D〜15mのZONE接触中＋その時間足〜5mの同方向Div。1mチャートで表示）'));
+            chk(S,'setupMarks','セットアップの1mマーク（一覧の「セットアップ」と同じ条件：1D〜15mのZONEに接触中＋その時間足〜5mで同方向のDiv（2点目はZONE接触後・ZONEの内側寄り。種類は上の「セットアップのダイバージェンス」）＋現在値〜TPに上位足の逆方向ZONEなし。1mチャートで表示）'));
   // 他の時間足の暫定ダイバージェンス：表示する時間足
   const r7 = document.createElement('div'); r7.className = 'gkrow';
   const l7 = document.createElement('span'); l7.className = 'note'; l7.textContent = '2点目を表示する時間足：';
@@ -3152,7 +3165,18 @@ const Scanner = {
     if (!open){ el.innerHTML = html; return; }
     if (!rows.length){ el.innerHTML = html + `<div class="st-empty">なし${!G.demo && this.sposRemote && !this.sposRemote._updated ? '（VPSの通知プログラムからの記録がまだありません。config.json の dbSecret を設定してください）' : ''}</div>`; return; }
     rows.sort((a, b)=>(a.p.state === 'closed') - (b.p.state === 'closed') || (b.p.closedT || b.p.brokeT) - (a.p.closedT || a.p.brokeT));
-    const anyLot = rows.some(r=>r.p.lots > 0 || r.p.lotUnder);
+    // ロット：記録があればそれ（ブレイク時点の許容損失・スプレッドで計算したもの）。なければ今の許容損失・スプレッドで計算
+    const risk = +gkSettings().riskAmt || 0;
+    for (const r of rows){
+      const p = r.p;
+      if (p.lots > 0) r.lot = {lots:+p.lots, loss:+p.lotLoss || 0, rec:true};
+      else if (p.lotUnder) r.lot = {under:true, rec:true};
+      else if (risk){
+        const l = gkLotSize(r.sym.spec, p.entry, p.sl, this.spread[r.sym.key], risk);
+        r.lot = !r.sym.spec ? {na:true} : !l ? null : l.under ? {under:true, minLoss:l.minLoss, vmin:l.vmin} : {lots:+l.lots.toFixed(l.dec), loss:l.loss, now:true};
+      }
+    }
+    const anyLot = risk > 0 || rows.some(r=>r.lot);
     html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th>${anyLot ? '<th>ロット</th>' : ''}<th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
     for (const r of rows){
@@ -3166,12 +3190,18 @@ const Scanner = {
         `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の足で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
         `<td data-l="SL（フィボ1）">${(+p.sl).toFixed(dg)}${dist(p.sl)}</td>` +
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
-        (anyLot ? `<td data-l="ロット">${p.lots > 0 ? '<b>' + (+p.lots) + '</b>' + (p.lotLoss ? `<span class="note">（SL到達で約${gkMoney(-p.lotLoss, G.currency).slice(1)}）</span>` : '') : p.lotUnder ? '<span class="note">最小ロットでも許容損失超え</span>' : '–'}</td>` : '') +
+        (anyLot ? `<td data-l="ロット">${this.posLotHtml(r.lot)}</td>` : '') +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
-        `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${(()=>{ const m = p.lots > 0 ? this.plMoney(sym, p.dir, p.entry, r.price, +p.lots) : null; return m == null ? '' : `<span class="note">（${gkMoney(m, G.currency)}）</span>`; })()}${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
+        `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${(()=>{ const m = r.lot && r.lot.lots > 0 ? this.plMoney(sym, p.dir, p.entry, r.price, r.lot.lots) : null; return m == null ? '' : `<span class="note">（${gkMoney(m, G.currency)}）</span>`; })()}${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
         `<td data-l="状態">${state}</td><td class="st-why">${p.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     el.innerHTML = html + '</tbody></table>';
+  },
+  posLotHtml(l){
+    if (!l) return '–';
+    if (l.na) return '<span class="note">計算不可（EA 1.40以降が必要）</span>';
+    if (l.under) return '<span class="pl-m">最小ロットでも許容損失超え</span>' + (l.minLoss ? `<span class="note">（最小${l.vmin}で約${gkMoney(-l.minLoss, G.currency).slice(1)}）</span>` : '');
+    return `<b>${l.lots}</b>` + (l.loss ? `<span class="note">（SL到達で約${gkMoney(-l.loss, G.currency).slice(1)}${l.now ? '・今の許容損失とスプレッドで計算' : ''}）</span>` : '');
   },
   lotHtml(l){
     if (l.under) return `<span class="pl-m">最小${l.vmin}でも約${gkMoney(-l.minLoss, G.currency).slice(1)}の損失</span>`;
