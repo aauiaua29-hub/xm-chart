@@ -574,6 +574,7 @@ const GK_DEFAULTS = {
   pivotMode:'zigzag', stPeriod:20, stMult:1, stLine:true, zoneCloseInv:false,   // SH/SLの判定方式（全時間足・全銘柄共通）
   setupDiv:'RH',   // セットアップに使うダイバージェンス：'RH'＝レギュラー＋ヒドゥン、'R'＝レギュラーだけ
   riskAmt:0,       // ロット計算の許容損失（口座通貨。0＝計算しない）
+  setupZoneTfs:{D1:true, H4:true, H1:true, M30:true, M15:true},   // セットアップに使うZONEの時間足
 };
 let GKS = null;   // 設定（端末ごとに保存）
 function gkSettings(){
@@ -582,6 +583,7 @@ function gkSettings(){
   GKS = Object.assign({}, GK_DEFAULTS, saved);
   GKS.lanes = GK_DEFAULTS.lanes.map((d,i)=>Object.assign({}, d, (saved.lanes || [])[i] || {}));
   GKS.mtfDivTfs = Object.assign({}, GK_DEFAULTS.mtfDivTfs, saved.mtfDivTfs || {});
+  GKS.setupZoneTfs = Object.assign({}, GK_DEFAULTS.setupZoneTfs, saved.setupZoneTfs || {});
   return GKS;
 }
 function gkSave(){ store.set('gk', GKS); if (typeof GkSync !== 'undefined') GkSync.push(); }   // ログイン中は通知用にも保存
@@ -2401,7 +2403,9 @@ function gkSetupDivInZone(z, dir, d){
 // skipped（省略可）：③で外したもの {ztf, dir, blk, divs} を入れる
 function gkSetupFind(lanes, skipped){
   const out = [], onlyR = gkSettings().setupDiv === 'R';   // 設定でレギュラーだけにできる
+  const zsel = gkSettings().setupZoneTfs || {};   // 設定で選んだZONEの時間足だけ
   for (const ztf of GK_SETUP_ZONE_TFS){
+    if (zsel[ztf] === false) continue;
     const z = lanes[ztf]; if (!z || !z.ready || !z.contact) continue;
     const dir = z.st.trendDirection; if (dir !== 1 && dir !== -1) continue;
     const hits = [];
@@ -2667,16 +2671,20 @@ function gkBuildSettings(box, onChange){
   zn.textContent = 'オフ（元のGK_ZONE）：足全体（ヒゲも含む）がZONEの外に出た確定足があれば無効。オン：それに加えて、確定足の終値がZONEの外側（上昇ZONEは下端より下、下降ZONEは上端より上）なら無効。形成中の足では無効にしません。';
   fz.append(rz, zn); wrap.appendChild(fz);
   // セットアップに使うダイバージェンスの種類（全銘柄共通。通知とも連動）
-  const fsd = document.createElement('fieldset'); fsd.innerHTML = '<legend>セットアップのダイバージェンス（全銘柄共通）</legend>';
+  const fsd = document.createElement('fieldset'); fsd.innerHTML = '<legend>セットアップの条件（全銘柄共通。通知とも連動）</legend>';
+  // ZONEの時間足（選んだものだけをセットアップの対象に）
+  const rzt = document.createElement('div'); rzt.className = 'gkrow';
+  const lzt = document.createElement('span'); lzt.className = 'note'; lzt.textContent = 'ZONEの時間足：';
+  rzt.append(lzt, ...GK_SETUP_ZONE_TFS.map(tf=>chk(S.setupZoneTfs, tf, gkTFText(TF_SEC[tf] / 60))));
   const rsd = document.createElement('div'); rsd.className = 'gkrow';
-  const lsd = document.createElement('label'); lsd.className = 'chip'; lsd.textContent = '種類 ';
+  const lsd = document.createElement('label'); lsd.className = 'chip'; lsd.textContent = 'ダイバージェンスの種類 ';
   const ssd = document.createElement('select');
   ssd.innerHTML = '<option value="RH">レギュラー＋ヒドゥン（R_Div・H_Div）</option><option value="R">レギュラーだけ（R_Div）</option>';
   ssd.value = S.setupDiv === 'R' ? 'R' : 'RH'; ssd.onchange = ()=>{ S.setupDiv = ssd.value; gkSave(); onChange(); };
   lsd.appendChild(ssd); rsd.appendChild(lsd);
   const nsd = document.createElement('p'); nsd.className = 'note'; nsd.style.margin = '6px 0 0';
-  nsd.textContent = '一覧のセットアップ・1mチャートのマーク・Discordの通知（連動中）・セットアップのポジションに反映します。チャートのダイバージェンス表示や「ZONE接触×同方向Div」の一覧は変わりません。';
-  fsd.append(rsd, nsd); wrap.appendChild(fsd);
+  nsd.textContent = '一覧のセットアップ・1mチャートのマーク・Discordの通知（連動中）・セットアップのポジションに反映します。チャートのダイバージェンス表示や「ZONE接触×同方向Div」の一覧は変わりません。ZONEの時間足を外しても、TPまでの障害（上位足の逆方向ZONE）の判定にはその時間足も使います。';
+  fsd.append(rzt, rsd, nsd); wrap.appendChild(fsd);
   // ロット計算（許容損失）
   const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
   const rl = document.createElement('div'); rl.className = 'gkrow';
@@ -2691,7 +2699,7 @@ function gkBuildSettings(box, onChange){
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップのダイバージェンスの種類、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONEの時間足・ダイバージェンスの種類）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -2702,7 +2710,7 @@ function gkBuildSettings(box, onChange){
             chk(S,'divLines','ダイバージェンスライン（「現在足」の系統のみ。RSI14を表示中はRSIの段にも）'),
             chk(S,'mtfDivPts','他の時間足（5m〜1D）の暫定ダイバージェンスの2点目をチャートに表示'),
             chk(S,'dowSigns','ダウ転換サイン（チャートの時間足のみ。▲上昇転換 ▼下降転換）'),
-            chk(S,'setupMarks','セットアップの1mマーク（一覧の「セットアップ」と同じ条件：1D〜15mのZONEに接触中＋その時間足〜5mで同方向のDiv（2点目はZONE接触後・ZONEの内側寄り。種類は上の「セットアップのダイバージェンス」）＋現在値〜TPに上位足の逆方向ZONEなし。1mチャートで表示）'));
+            chk(S,'setupMarks','セットアップの1mマーク（一覧の「セットアップ」と同じ条件：1D〜15mのZONEに接触中＋その時間足〜5mで同方向のDiv（2点目はZONE接触後・ZONEの内側寄り。ZONEの時間足・Divの種類は上の「セットアップの条件」）＋現在値〜TPに上位足の逆方向ZONEなし。1mチャートで表示）'));
   // 他の時間足の暫定ダイバージェンス：表示する時間足
   const r7 = document.createElement('div'); r7.className = 'gkrow';
   const l7 = document.createElement('span'); l7.className = 'note'; l7.textContent = '2点目を表示する時間足：';
@@ -3054,7 +3062,7 @@ const Scanner = {
     }
     const wait = rows.filter(r=>r.x.status === 'OK' && !r.x.brokeT).length;
     const open = store.get('scanSetupOpen', true);
-    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　1D/4H/1H/30m/15mのZONEに接触中 × ZONEの時間足〜5mで同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
+    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　${GK_SETUP_ZONE_TFS.filter(tf=>gkSettings().setupZoneTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}のZONEに接触中 × ZONEの時間足〜5mで同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
     // TPまでの障害で外したもの（参考）
     const sk = [];
     for (const s of G.symbols) for (const x of (this.setupSkips[s.key] || [])) sk.push(`${esc(s.name)} ${gkTFText(TF_SEC[x.ztf] / 60)}${x.dir === 1 ? '↑買い' : '↓売り'}（${gkSetupBlockText(x.blk)} ${(+x.blk.zb).toFixed(s.digits)}～${(+x.blk.zt).toFixed(s.digits)}・TP ${(+x.blk.tp).toFixed(s.digits)}）`);
@@ -3396,7 +3404,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
@@ -3412,7 +3420,7 @@ const GkSync = {
       const remote = r.ok ? await r.json() : null;
       if (remote && remote.pivotMode){
         const S = gkSettings(); let changed = false;
-        for (const k of GK_SYNC_KEYS) if (k in remote && remote[k] !== S[k]){ S[k] = remote[k]; changed = true; }
+        for (const k of GK_SYNC_KEYS) if (k in remote && JSON.stringify(remote[k]) !== JSON.stringify(S[k])){ S[k] = remote[k]; changed = true; }
         if (remote.rci && indState.rcipo){
           for (const [k, v] of Object.entries(remote.rci)) if (k in indState.rcipo.p && indState.rcipo.p[k] !== v){ indState.rcipo.p[k] = v; changed = true; }
           store.set('ind', indState);
