@@ -575,7 +575,8 @@ const GK_DEFAULTS = {
   setupDiv:'RH',   // セットアップに使うダイバージェンス：'RH'＝レギュラー＋ヒドゥン、'R'＝レギュラーだけ
   riskAmt:0,       // ロット計算の許容損失（口座通貨。0＝計算しない）
   setupZoneTfs:{D1:true, H4:true, H1:true, M30:true, M15:true},   // セットアップに使うZONEの時間足
-  setupDivTfs:{D1:true, H4:true, H1:true, M30:true, M15:true, M5:true},   // セットアップに使うダイバージェンスの時間足（ZONEの時間足以下のうち）
+  setupDivTfs:{D1:true, H4:true, H1:true, M30:true, M15:true, M5:true},
+  setupTrig:'M1',  // エントリーのトリガー（マーク・ブレイクを見る足）：'M1' または 'M5'   // セットアップに使うダイバージェンスの時間足（ZONEの時間足以下のうち）
 };
 let GKS = null;   // 設定（端末ごとに保存）
 function gkSettings(){
@@ -1615,7 +1616,7 @@ class GKPanel {
     const S = gkSettings(); if (!this.on() || !this.p.sym) return [];
     const set = new Set();
     if (S.divLines && S.mtfDivPts) for (const tf of GKD_TFS) if (S.mtfDivTfs[tf]) set.add(tf);
-    if (S.setupMarks && this.p.tf === 'M1') for (const tf of GK_SETUP_LANE_TFS) set.add(tf);
+    if (S.setupMarks && this.p.tf === gkSetupTrig()) for (const tf of GK_SETUP_LANE_TFS) set.add(tf);
     set.delete(this.p.tf);
     return [...set];
   }
@@ -1676,7 +1677,7 @@ class GKPanel {
       if (e.ready) lanes[tf] = e;
     }
     if (S.divLines && S.mtfDivPts) for (const tf of GKD_TFS) if (S.mtfDivTfs[tf] && lanes[tf]) for (const d of (lanes[tf].divP || [])) out.push({tf, d});
-    this.mtfSetups = (S.setupMarks && this.p.tf === 'M1') ? gkSetupFind(lanes).map(s=>Object.assign(s, gkSetupMark(this.p.bars, s))) : [];
+    this.mtfSetups = (S.setupMarks && this.p.tf === gkSetupTrig()) ? gkSetupFind(lanes).map(s=>Object.assign(s, gkSetupMark(this.p.bars, s))) : [];
     this.mtfPts = out; this.mtfDirty = false; this.mtfAt = now;
     return out;
   }
@@ -1991,7 +1992,7 @@ class GKPanel {
     }
     // セットアップの1mマーク（1mチャートのとき）。同じマークは1本にまとめ、理由を並べる
     m.setups = [];
-    if (S.setupMarks && this.p.tf === 'M1'){
+    if (S.setupMarks && this.p.tf === gkSetupTrig()){
       if (!(S.divLines && S.mtfDivPts)) this.mtfCompute();
       const grp = new Map();
       for (const s of (this.mtfSetups || [])){
@@ -2242,7 +2243,7 @@ class GKPanel {
           const width = ()=>{ let w = 0; lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; w = Math.max(w, ctx.measureText(t).width); }); return w; };
           if (small || width() > avail){
             // 短い表記：「買 59382.45 直前SH 済10:32」「30m↑(2)・5m▲R?」（? は暫定）。根拠は1行に2つまで
-            const kind = q.kind.replace(/^1m/, '').replace('直前の', '直前');
+            const kind = q.kind.replace(/^(1m|5m)/, '').replace('直前の', '直前');
             const rs = q.reasons.map(r=>r.replace(/接触中\(([^)]*)\)/, '($1)').replace('_Div(暫定)', '?').replace('_Div', ''));
             const rl = []; for (let i = 0; i < rs.length; i += 2) rl.push(rs.slice(i, i + 2).join(' / '));
             lines = [`${q.dir === -1 ? '売' : '買'} ${(+q.mark).toFixed(dg)} ${kind} ` + (q.brokeT ? `済${fmtJst(q.brokeT).split(' ')[1]}` : '待機'), ...rl];
@@ -2342,6 +2343,9 @@ function gkLaneCompute(bars, tf){
 // ZONE：1D/4H/1H/30m/15m（一覧の「ZONE接触×同方向Div」と同じ）、ダイバージェンス：ZONEの時間足〜5m、TPまでの障害：ZONEの時間足より上
 const GK_SETUP_ZONE_TFS = ['D1','H4','H1','M30','M15'], GK_SETUP_BLOCK_TFS = ['M30','H1','H4','D1'];
 const GK_SETUP_LANE_TFS = ['M5','M15','M30','H1','H4','D1'];
+// エントリーのトリガーの時間足（マークとブレイクを見る足）：'M1' または 'M5'
+function gkSetupTrig(){ return gkSettings().setupTrig === 'M5' ? 'M5' : 'M1'; }
+function gkTrigText(tf){ return gkTFText(TF_SEC[tf || gkSetupTrig()] / 60); }
 // ZONEの時間足以下で、設定で選んだダイバージェンスの時間足
 function gkSetupDivTfs(ztf){ const zi = TIMEFRAMES.indexOf(ztf), sel = gkSettings().setupDivTfs || {}; return GK_SETUP_LANE_TFS.filter(tf=>TIMEFRAMES.indexOf(tf) <= zi && sel[tf] !== false).reverse(); }
 // TP（ZONEの時間足のフィボ0）までの障害：ZONEの時間足より上の時間足（30m〜1Dのうち。例：1H→4H・1D）の逆方向のZONEが、
@@ -2381,6 +2385,13 @@ function gkLotSize(spec, entry, sl, spreadPts, risk){
   return {lots, loss:lots * perLot, perLot, under:false, capped, dec};
 }
 // 口座通貨の金額（JPYは「円」、それ以外は通貨コード）
+// スプレッドの比率：スプレッド ÷ エントリー〜SLの幅、スプレッド ÷ エントリー〜TPの幅（％）。digits：価格の桁数、spreadPts：スプレッド（ポイント）
+function gkSpreadRatio(digits, spreadPts, entry, sl, tp){
+  if (spreadPts == null || !isFinite(spreadPts) || entry == null) return null;
+  const sp = spreadPts * Math.pow(10, -digits), sd = sl == null ? 0 : Math.abs(entry - sl), td = tp == null ? 0 : Math.abs(tp - entry);
+  return {sp, slPct: sd > 0 ? sp / sd * 100 : null, tpPct: td > 0 ? sp / td * 100 : null};
+}
+function gkPct(v){ return v == null ? '-' : (v >= 100 ? Math.round(v) : v.toFixed(1)) + '%'; }
 function gkMoney(v, cur){
   const jpy = !cur || cur === 'JPY', a = Math.abs(v), s = v < 0 ? '-' : v > 0 ? '+' : '';
   return s + (jpy ? Math.round(a).toLocaleString('ja-JP') + '円' : a.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' ' + cur);
@@ -2438,32 +2449,34 @@ function gkDivExceeded(bars, d){
     if (d.bull ? bars[i].l < d.p2 : bars[i].h > d.p2) return true;
   return false;
 }
-// 1mのマーク価格。売り：2点目の高値を付けた1mの足で、その足が確定した時点の1mの押し安値。
+// トリガー足（1mか5m。以下「1m」と書く所は設定の足）のマーク価格。売り：2点目の高値を付けた1mの足で、その足が確定した時点の1mの押し安値。
 // 1mが上昇トレンドでない（押し安値がない）ときは、その高値より前で直近の1mのSL。買いは上下を逆に。
 // ブレイク：その足より後の1mの確定足の終値がマークを抜けたら
-function gkSetupMark(m1, s){
-  const sell = s.dir === -1, d = s.d, sec = TF_SEC[s.dtf], n = m1 ? m1.length : 0;
-  if (n < GK_KEEP + 2) return {status:'1m履歴待機'};
+// ttf：トリガーの時間足（省略時は設定。'M1'/'M5'）。m1 にはその時間足の足を渡す
+function gkSetupMark(m1, s, ttf){
+  ttf = ttf || gkSetupTrig(); const tt = gkTFText(TF_SEC[ttf] / 60);
+  const sell = s.dir === -1, d = s.d, sec = Math.max(TF_SEC[s.dtf], TF_SEC[ttf]), n = m1 ? m1.length : 0;
+  if (n < GK_KEEP + 2) return {status:tt + '履歴待機'};
   // 2点目の足（その時間足の1本）の期間が、手元の1m足の最初より前から始まっていると、その足の高値（安値）を付けた1m足を特定できない
-  if (m1[0].t > d.t2) return {status:'1mデータ範囲外'};
+  if (m1[0].t > d.t2) return {status:tt + 'データ範囲外'};
   let lo = 0, hi = n - 1;                                  // d.t2 以降の最初の1m足
   while (lo < hi){ const mid = (lo + hi) >> 1; if (m1[mid].t < d.t2) lo = mid + 1; else hi = mid; }
   let k = -1;
   for (let i = lo; i < n && m1[i].t < d.t2 + sec; i++) if (m1[i].t >= d.t2 && (k < 0 || (sell ? m1[i].h > m1[k].h : m1[i].l < m1[k].l))) k = i;
-  if (k < 0) return {status:'1mデータ範囲外'};
+  if (k < 0) return {status:tt + 'データ範囲外'};
   const upto = Math.min(n, k + 2);                         // 高値の足が確定した時点（まだ形成中なら今）
-  if (upto < GK_KEEP + 1) return {status:'1mデータ範囲外'};
-  const x = gkLaneCompute(upto === n ? m1 : m1.slice(0, upto), 'M1');
-  if (!x.ready) return {status:'1m計算不可'};
+  if (upto < GK_KEEP + 1) return {status:tt + 'データ範囲外'};
+  const x = gkLaneCompute(upto === n ? m1 : m1.slice(0, upto), ttf);
+  if (!x.ready) return {status:tt + '計算不可'};
   const v = x.st; let mark = null, kind = '';
-  if (sell && v.trendDirection === 1 && !IsNA(v.minlow)){ mark = v.minlow; kind = '1m押し安値'; }
-  else if (!sell && v.trendDirection === -1 && !IsNA(v.maxhigh)){ mark = v.maxhigh; kind = '1m戻り高値'; }
+  if (sell && v.trendDirection === 1 && !IsNA(v.minlow)){ mark = v.minlow; kind = tt + '押し安値'; }
+  else if (!sell && v.trendDirection === -1 && !IsNA(v.maxhigh)){ mark = v.maxhigh; kind = tt + '戻り高値'; }
   else {
     const want = sell ? -1 : 1, tk = m1[k].t;
     const c = (x.pivots || []).concat(x.pending ? [x.pending] : []).filter(p=>p.type === want && p.t < tk);
-    if (c.length){ const p = c.reduce((a, b)=>b.t > a.t ? b : a); mark = p.price; kind = sell ? '1m直前のSL' : '1m直前のSH'; }
+    if (c.length){ const p = c.reduce((a, b)=>b.t > a.t ? b : a); mark = p.price; kind = tt + (sell ? '直前のSL' : '直前のSH'); }
   }
-  if (mark == null) return {status:'1mマークなし', k};
+  if (mark == null) return {status:tt + 'マークなし', k};
   let brokeT = null;
   for (let j = k; j < n - 1; j++) if (sell ? m1[j].c < mark : m1[j].c > mark){ brokeT = m1[j].t; break; }
   return {status:'OK', mark, kind, k, tExt:m1[k].t, ext:sell ? m1[k].h : m1[k].l, price:m1[n-1].c, brokeT};
@@ -2501,7 +2514,8 @@ function gkSposCheck(p, m1){
   const buy = p.dir === 1, n = m1.length;
   let i = m1.findIndex(b=>b.t > p.chk); if (i < 0) return false;
   let changed = false;
-  if (!p.gap && (m1[i].t > p.chk + 60 && p.chk !== p.brokeT || p.chk === p.brokeT && m1[0].t > p.brokeT)){ p.gap = true; changed = true; }   // 途中の1m足が手元にない
+  const iv = Math.max(p.tsec || 60, n > 1 ? m1[n-1].t - m1[n-2].t : 60);   // 足の間隔（記録した足と渡された足の大きい方）
+  if (!p.gap && (m1[i].t > p.chk + iv && p.chk !== p.brokeT || p.chk === p.brokeT && m1[0].t > p.brokeT)){ p.gap = true; changed = true; }   // 途中の1m足が手元にない
   for (; i < n; i++){
     const b = m1[i], hitSL = buy ? b.l <= p.sl : b.h >= p.sl, hitTP = buy ? b.h >= p.tp : b.l <= p.tp;
     if (hitSL || hitTP){
@@ -2690,8 +2704,15 @@ function gkBuildSettings(box, onChange){
   ssd.value = S.setupDiv === 'R' ? 'R' : 'RH'; ssd.onchange = ()=>{ S.setupDiv = ssd.value; gkSave(); onChange(); };
   lsd.appendChild(ssd); rsd.appendChild(lsd);
   const nsd = document.createElement('p'); nsd.className = 'note'; nsd.style.margin = '6px 0 0';
-  nsd.textContent = '一覧のセットアップ・1mチャートのマーク・Discordの通知（連動中）・セットアップのポジションに反映します。チャートのダイバージェンス表示や「ZONE接触×同方向Div」の一覧は変わりません。Divの時間足は、ZONEの時間足以下のうち選んだものを見ます（例：1HのZONEなら1H・30m・15m・5mのうち選んだもの）。ZONEの時間足を外しても、TPまでの障害（上位足の逆方向ZONE）の判定にはその時間足も使います。';
-  fsd.append(rzt, rdt, rsd, nsd); wrap.appendChild(fsd);
+  nsd.textContent = '一覧のセットアップ・トリガー足のチャートのマーク・Discordの通知（連動中）・セットアップのポジションに反映します。エントリーのトリガーは、2点目を付けたトリガー足が確定した時点のその足の押し安値・戻り高値（なければ直前のSL・SH）をマークにし、トリガー足の終値で抜けたらブレイクです。チャートのダイバージェンス表示や「ZONE接触×同方向Div」の一覧は変わりません。Divの時間足は、ZONEの時間足以下のうち選んだものを見ます（例：1HのZONEなら1H・30m・15m・5mのうち選んだもの）。ZONEの時間足を外しても、TPまでの障害（上位足の逆方向ZONE）の判定にはその時間足も使います。';
+  // エントリーのトリガー（1m／5m）
+  const rtg = document.createElement('div'); rtg.className = 'gkrow';
+  const ltg = document.createElement('label'); ltg.className = 'chip'; ltg.textContent = 'エントリーのトリガー ';
+  const stg = document.createElement('select');
+  stg.innerHTML = '<option value="M1">1m足（1mのマークを1mの終値でブレイク）</option><option value="M5">5m足（5mのマークを5mの終値でブレイク）</option>';
+  stg.value = S.setupTrig === 'M5' ? 'M5' : 'M1'; stg.onchange = ()=>{ S.setupTrig = stg.value; gkSave(); onChange(); };
+  ltg.appendChild(stg); rtg.appendChild(ltg);
+  fsd.append(rzt, rdt, rsd, rtg, nsd); wrap.appendChild(fsd);
   // ロット計算（許容損失）
   const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
   const rl = document.createElement('div'); rl.className = 'gkrow';
@@ -2706,7 +2727,7 @@ function gkBuildSettings(box, onChange){
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONE・Divの時間足、ダイバージェンスの種類）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONE・Divの時間足、ダイバージェンスの種類、エントリーのトリガー）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -2717,7 +2738,7 @@ function gkBuildSettings(box, onChange){
             chk(S,'divLines','ダイバージェンスライン（「現在足」の系統のみ。RSI14を表示中はRSIの段にも）'),
             chk(S,'mtfDivPts','他の時間足（5m〜1D）の暫定ダイバージェンスの2点目をチャートに表示'),
             chk(S,'dowSigns','ダウ転換サイン（チャートの時間足のみ。▲上昇転換 ▼下降転換）'),
-            chk(S,'setupMarks','セットアップの1mマーク（一覧の「セットアップ」と同じ条件：1D〜15mのZONEに接触中＋その時間足〜5mで同方向のDiv（2点目はZONE接触後・ZONEの内側寄り。ZONEの時間足・Divの種類は上の「セットアップの条件」）＋現在値〜TPに上位足の逆方向ZONEなし。1mチャートで表示）'));
+            chk(S,'setupMarks','セットアップのマーク（一覧の「セットアップ」と同じ条件。トリガー足（1mか5m。上の「セットアップの条件」で選択）のチャートで表示）'));
   // 他の時間足の暫定ダイバージェンス：表示する時間足
   const r7 = document.createElement('div'); r7.className = 'gkrow';
   const l7 = document.createElement('span'); l7.className = 'note'; l7.textContent = '2点目を表示する時間足：';
@@ -2968,13 +2989,13 @@ const Scanner = {
     const tfs = TIMEFRAMES.filter(tf=>this.tfs.includes(tf) || GK_SETUP_LANE_TFS.includes(tf) || GK_ZD_TFS.includes(tf));
     for (const s of syms) jobs.push(async ()=>{
       let live = {};
-      try{ live = await this.liveSnapshot(s.key, tfs.concat(this.setups[s.key] || this.sposNeedM1(s.key) ? ['M1'] : [])); }catch(e){}
+      try{ live = await this.liveSnapshot(s.key, tfs.concat(this.setups[s.key] || this.sposNeedM1(s.key) ? [gkSetupTrig()] : [])); }catch(e){}
       const d = this.data[s.key] || (this.data[s.key] = {});
       const fetchTf = async tf=>{
         let bars = d[tf];
         const lb = live[tf] && live[tf].t ? {t:+live[tf].t, o:+live[tf].o, h:+live[tf].h, l:+live[tf].l, c:+live[tf].c, v:+(live[tf].v||0)} : null;
         // 初回は履歴を読む。新しい足ができたときは、確定した足の最終値を数本だけ読み足す
-        const need = tf === 'M1' ? MAX_BARS : GK_FETCH;   // 1mはセットアップのマーク用に多めに（チャート・通知と同じ1000本）   // ブレイク後のポジションを見ている銘柄は1mを多めに
+        const need = tf === 'M1' || tf === gkSetupTrig() ? MAX_BARS : GK_FETCH;   // 1mはセットアップのマーク用に多めに（チャート・通知と同じ1000本）   // ブレイク後のポジションを見ている銘柄は1mを多めに
         // 未読込、前より多く必要になった、または間が空いた（画面を長く閉じていた等。数本の読み足しでは埋まらない）
         if (!bars || (d['@' + tf] || 0) < need || (lb && lb.t - bars[bars.length-1].t > 4 * TF_SEC[tf])){
           try{ bars = d[tf] = await G.src.history(s.key, tf, need); d['@' + tf] = need; }catch(e){ bars = null; }
@@ -3002,11 +3023,11 @@ const Scanner = {
       const skipped = []; const found = gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
       // 1m：セットアップがあるとき・ブレイク後のポジション（またはブレイク待ちのマーク）を見ているとき
       const needM1 = found.length > 0 || this.sposNeedM1(s.key);
-      const m1 = needM1 ? await fetchTf('M1') : null;
-      if (found.length) this.setups[s.key] = found.map(x=>Object.assign(x, m1 ? gkSetupMark(m1, x) : {status:'1m取得失敗'}));
+      const trig = gkSetupTrig(), m1 = needM1 ? await fetchTf(trig) : null;   // m1：トリガー足（1mか5m）
+      if (found.length) this.setups[s.key] = found.map(x=>Object.assign(x, m1 ? gkSetupMark(m1, x, trig) : {status:gkTrigText(trig) + '取得失敗'}));
       else delete this.setups[s.key];
       if (G.demo) this.sposUpdate(s, d, this.setups[s.key] || [], m1);   // デモはこの端末で判定（本番はVPSの記録を表示）
-      if (!found.length && !this.sposNeedM1(s.key) ){ delete d.M1; delete d['@M1']; }
+      if (!found.length && !this.sposNeedM1(s.key) && trig === 'M1'){ delete d.M1; delete d['@M1']; }
       if (seq === this.seq) this.renderSoon();
     });
     // 同時に6銘柄ずつ取得
@@ -3069,7 +3090,7 @@ const Scanner = {
     }
     const wait = rows.filter(r=>r.x.status === 'OK' && !r.x.brokeT).length;
     const open = store.get('scanSetupOpen', true);
-    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　${GK_SETUP_ZONE_TFS.filter(tf=>gkSettings().setupZoneTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}のZONEに接触中 × ZONEの時間足以下の${GK_SETUP_LANE_TFS.slice().reverse().filter(tf=>gkSettings().setupDivTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}で同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → 1mのマーク（終値でブレイク）</span></div>`;
+    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　${GK_SETUP_ZONE_TFS.filter(tf=>gkSettings().setupZoneTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}のZONEに接触中 × ZONEの時間足以下の${GK_SETUP_LANE_TFS.slice().reverse().filter(tf=>gkSettings().setupDivTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}で同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → ${gkTrigText()}のマーク（終値でブレイク）</span></div>`;
     // TPまでの障害で外したもの（参考）
     const sk = [];
     for (const s of G.symbols) for (const x of (this.setupSkips[s.key] || [])) sk.push(`${esc(s.name)} ${gkTFText(TF_SEC[x.ztf] / 60)}${x.dir === 1 ? '↑買い' : '↓売り'}（${gkSetupBlockText(x.blk)} ${(+x.blk.zb).toFixed(s.digits)}～${(+x.blk.zt).toFixed(s.digits)}・TP ${(+x.blk.tp).toFixed(s.digits)}）`);
@@ -3077,7 +3098,7 @@ const Scanner = {
     if (!open){ $('scanSetup').innerHTML = html; return; }
     if (!rows.length){ $('scanSetup').innerHTML = html + '<div class="st-empty">該当なし</div>'; return; }
     const risk = +gkSettings().riskAmt || 0;
-    html += `<table><thead><tr><th>銘柄・方向</th><th>1mマーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>${gkTrigText()}マーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>根拠</th></tr></thead><tbody>`;
     rows.sort((a, b)=>(!!a.x.brokeT - !!b.x.brokeT) || a.sym.order - b.sym.order);
     for (const r of rows){
       const x = r.x, sym = r.sym, dg = sym.digits, sell = x.dir === -1;
@@ -3092,7 +3113,7 @@ const Scanner = {
       // ロット：エントリー＝1mマーク、SL＝ZONEの時間足のフィボ1（今の値）。ZONEの時間足ごと
       let lot = '';
       if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir); const l = f && gkLotSize(sym.spec, x.mark, f.sl, this.spread[sym.key], risk); return `${gkTFText(TF_SEC[ztf] / 60)} ` + (!sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)); }).join('<br>')}</td>`;
-      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="1mマーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
+      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="${gkTrigText()}マーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     $('scanSetup').innerHTML = html + '</tbody></table>';
   },
@@ -3119,7 +3140,7 @@ const Scanner = {
     const i = m1.findIndex(b=>b.t === brokeT);
     const f = gkSposFiboAt(d, p.ztf, p.dir, brokeT, m1) || p.lastFib;   // 計算できないときは最後に見えたときの値
     if (!f){ delete this.spos[key]; return; }
-    Object.assign(p, {state:'open', brokeT, entry: i >= 0 ? m1[i].c : p.mark, sl:f.sl, tp:f.tp, chk:brokeT, openedAt:Date.now()});
+    Object.assign(p, {state:'open', brokeT, entry: i >= 0 ? m1[i].c : p.mark, sl:f.sl, tp:f.tp, sp:this.spread[sym.key] != null ? this.spread[sym.key] : null, chk:brokeT, openedAt:Date.now(), trig:gkSetupTrig(), tsec:TF_SEC[gkSetupTrig()]});
     const l = gkLotSize(sym.spec, p.entry, p.sl, this.spread[sym.key], +gkSettings().riskAmt || 0);   // ブレイク時点の許容損失・スプレッドで
     if (l){ if (l.under) p.lotUnder = true; else { p.lots = +l.lots.toFixed(l.dec); p.lotLoss = l.loss; } }
     gkSposCheck(p, m1);
@@ -3166,7 +3187,7 @@ const Scanner = {
       if (key.startsWith('_') || !p || p.state === 'watch' || !p.sym) continue;
       if (p.noticed === false || p.gone) continue;   // 見つけた時点でブレイク済み・ブレイク時に条件が外れていたものは表示しない
       const sym = G.symbols.find(s=>s.key === p.sym); if (!sym) continue;
-      const m1 = (this.data[p.sym] || {}).M1, R = Object.values(this.results[p.sym] || {}).find(r=>r && r.ok);
+      const m1 = (this.data[p.sym] || {})[G.demo ? (p.trig || 'M1') : 'M1'], R = Object.values(this.results[p.sym] || {}).find(r=>r && r.ok);
       const price = p.state === 'open' ? (m1 && m1.length ? m1[m1.length - 1].c : R ? R.price : null) : p.exit;
       rows.push({key, p, sym, price, pl: price == null ? null : this.posPL(sym, {side:p.dir, entry:p.entry, price})});
     }
@@ -3174,7 +3195,7 @@ const Scanner = {
     const open = store.get('scanSposOpen', true);
     let html = `<div class="st-head" data-fold="scanSposOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップのポジション（ブレイク後） 保有中 <b>${nOpen}</b> 件` +
       (nTp + nSl ? `　決済 TP ${nTp}・SL ${nSl}` : '') +
-      `<span class="note">　1mマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。見つけた時点ですでにブレイク済みのもの・ブレイク時にセットアップの条件が外れていたものは表示しません。損益は今のスプレッドを引いた値。` +
+      `<span class="note">　トリガー足（${gkTrigText()}）のマークのブレイク（終値）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）。どちらかに届くまで表示し、決済後は24時間残します。見つけた時点ですでにブレイク済みのもの・ブレイク時にセットアップの条件が外れていたものは表示しません。損益は今のスプレッドを引いた値。` +
       (G.demo ? 'デモはこの端末で判定' : 'VPSの通知プログラムが24時間判定した記録' + (this.sposRemote && this.sposRemote._updated ? `（最終記録 ${fmtJst(+this.sposRemote._updated + G.serverOffset).split(' ')[1]}）` : '')) + '</span></div>' +
       (!G.demo && this.sposErr ? `<div class="st-empty warn">${esc(this.sposErr)}</div>` : '');
     if (!open){ el.innerHTML = html; return; }
@@ -3192,19 +3213,20 @@ const Scanner = {
       }
     }
     const anyLot = risk > 0 || rows.some(r=>r.lot);
-    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th>${anyLot ? '<th>ロット</th>' : ''}<th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
     for (const r of rows){
       const p = r.p, sym = r.sym, dg = sym.digits, buy = p.dir === 1, done = p.state === 'closed';
       const dist = v=>r.price == null || done ? '' : `<span class="note">（あと ${this.pipAbs(sym, Math.abs(v - r.price))}）</span>`;
       const v = r.pl ? r.pl.v : null, plt = v == null ? '-' : (v >= 0 ? '+' : '') + (r.pl.unit === 'pips' ? v.toFixed(1) : Math.round(v)) + r.pl.unit;
       const state = done ? `<span class="${p.result === 'TP' ? 'sp-tp' : 'sp-sl'}">${p.result}到達</span> ${fmtJst(p.closedT)}${p.both ? '<span class="note">（同じ足でTPにも届いたためSL扱い）</span>' : ''}`
-                         : '<span class="st-wait">保有中</span>' + (p.gap ? '<span class="note">（途中の1m足が手元にないため、その間の到達は未確認）</span>' : '');
+                         : '<span class="st-wait">保有中</span>' + (p.gap ? '<span class="note">（途中の' + gkTrigText(p.trig || 'M1') + '足が手元にないため、その間の到達は未確認）</span>' : '');
       html += `<tr class="${done ? 'done' : ''}" data-sym="${esc(sym.key)}" data-tf="M1"><th>${esc(sym.name)}　<span class="${buy ? 'up' : 'dn'}">${buy ? '買い' : '売り'}</span></th>` +
         `<td data-l="ZONE">${gkTFText(TF_SEC[p.ztf] / 60)}</td>` +
-        `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の足で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
+        `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の${gkTrigText(p.trig || 'M1')}足で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
         `<td data-l="SL（フィボ1）">${(+p.sl).toFixed(dg)}${dist(p.sl)}</td>` +
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
+        `<td data-l="スプレッド">${(()=>{ const now = p.sp == null, sp = now ? this.spread[sym.key] : p.sp, sr = gkSpreadRatio(dg, sp, p.entry, p.sl, p.tp); return !sr ? '–' : `${this.pipAbs(sym, sr.sp)}<span class="note">（SL幅の${gkPct(sr.slPct)}・TP幅の${gkPct(sr.tpPct)}${now ? '・今の値' : '・エントリー時'}）</span>`; })()}</td>` +
         (anyLot ? `<td data-l="ロット">${this.posLotHtml(r.lot)}</td>` : '') +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
         `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${(()=>{ const m = r.lot && r.lot.lots > 0 ? this.plMoney(sym, p.dir, p.entry, r.price, r.lot.lots) : null; return m == null ? '' : `<span class="note">（${gkMoney(m, G.currency)}）</span>`; })()}${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
@@ -3306,8 +3328,8 @@ function wireScan(){
   $('scanInt').onchange = ()=>{ Scanner.interval = +$('scanInt').value; Scanner.save(); Scanner.paintStatus(); Scanner.schedule(); };
   // 見出しをタップで折りたたみ
   const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderZoneDiv(); return true; };
-  $('scanSpos').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, 'M1'); };
-  $('scanSetup').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, 'M1'); };
+  $('scanSpos').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
+  $('scanSetup').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
   $('scanZd').onclick = e=>{
     if (fold(e)) return;
     const c = e.target.closest('.zd-chip'); if (c){ Scanner.openChart(c.dataset.sym, c.dataset.tf); return; }
@@ -3411,7 +3433,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
