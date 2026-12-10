@@ -266,10 +266,6 @@
   <section id="scan" class="hidden">
     <div class="sc-tools">
       <button id="scanClose">← チャート</button>
-      <div class="seg" id="scanTfs"></div>
-      <label class="chip"><input type="checkbox" id="scanOnly">接触中のみ</label>
-      <label class="chip"><input type="checkbox" id="scanDiv">ダイバージェンスありのみ</label>
-      <label class="chip"><input type="checkbox" id="scanSort">接触の多い順</label>
       <select id="scanInt" aria-label="自動更新">
         <option value="0">自動更新オフ</option><option value="15">15秒ごと</option><option value="30">30秒ごと</option><option value="60">60秒ごと</option>
       </select>
@@ -279,9 +275,6 @@
     <div id="scanSetup"></div>
     <div id="scanSpos"></div>
     <div id="scanZd"></div>
-    <div id="scanSummary"></div>
-    <div id="scanTable"></div>
-    <p class="note sc-legend">▲上昇 ▼下降　なし＝ZONEなし　数字＝現在値からZONEまでの距離（pips。↓はZONEが下、↑は上）　接触中＝その時間足の現在のローソク足がZONEにかかっている（初・2・3…＝このZONEへの何回目の接触か）　↑↑↑/↓↓↓＝直近の高値（安値）のあとZONEまで戻った　R_Div/H_Div＝レギュラー/ヒドゥン・ダイバージェンス（RSI14、暫定を含む最新2点のSH同士・SL同士。▲強気 ▼弱気。(暫定)＝まだ確定していない今の安値・高値で判定、更新で変わる）　マスをタップするとチャートを開きます</p>
   </section>
   <div id="rpSel" class="hidden">開始位置にしたいローソク足をタップ <button id="rpSelCancel">キャンセル</button></div>
   <div id="rpNote" class="hidden"></div>
@@ -3286,7 +3279,7 @@ const Scanner = {
   tfs: null, onlyContact:false, sortContact:false, interval:30,
   data:{}, results:{}, setups:{}, setupSkips:{}, spread:{},
   init(){
-    this.tfs = store.get('scanTfs', ['M5','M15','H1','H4','D1']).filter(t=>TIMEFRAMES.includes(t));
+    this.tfs = [];   // 時間足ごとの一覧表（ZONE・Divのマトリクス）は廃止。読み込むのはセットアップ・ZONE接触×同方向Divに使う時間足だけ
     this.onlyContact = store.get('scanOnly', false); this.sortContact = store.get('scanSort', false); this.onlyDiv = store.get('scanDiv', false);
     this.interval = store.get('scanInt', 30);
   },
@@ -3381,17 +3374,7 @@ const Scanner = {
 
   /* ---- 表示 ---- */
   buildTools(){
-    const box = $('scanTfs'); box.innerHTML = '';
-    for (const tf of TIMEFRAMES){
-      const b = document.createElement('button'); b.textContent = tf; b.className = this.tfs.includes(tf) ? 'on' : '';
-      b.onclick = ()=>{
-        if (this.tfs.includes(tf)){ if (this.tfs.length === 1) return; this.tfs = this.tfs.filter(t=>t !== tf); }
-        else this.tfs = TIMEFRAMES.filter(t=>t === tf || this.tfs.includes(t));
-        this.save(); this.buildTools(); this.render(); this.seq++; this.loading = false; this.refresh(true);
-      };
-      box.appendChild(b);
-    }
-    $('scanOnly').checked = this.onlyContact; $('scanSort').checked = this.sortContact; $('scanDiv').checked = this.onlyDiv; $('scanInt').value = String(this.interval);
+    $('scanInt').value = String(this.interval);
   },
   paintStatus(text){
     const t = this.lastUpdate, p2 = n=>String(n).padStart(2,'0');
@@ -3668,20 +3651,6 @@ const Scanner = {
     this.renderSetups();
     this.renderSpos();
     this.renderZoneDiv();
-    let syms = G.symbols.slice();
-    const hits = s => this.tfs.filter(tf=>((this.results[s.key] || {})[tf] || {}).contact).length;
-    if (this.onlyContact) syms = syms.filter(s=>hits(s) > 0);
-    if (this.sortContact) syms.sort((a,b)=>hits(b) - hits(a) || a.order - b.order);
-    const total = G.symbols.reduce((n,s)=>n + hits(s), 0);
-    const dl = (s, tf)=>(((this.results[s.key] || {})[tf] || {}).div || []);
-    const divs = G.symbols.reduce((n,s)=>n + this.tfs.filter(tf=>dl(s, tf).some(d=>!d.prov)).length, 0);
-    const divsP = G.symbols.reduce((n,s)=>n + this.tfs.filter(tf=>dl(s, tf).some(d=>d.prov)).length, 0);
-    if (this.onlyDiv) syms = syms.filter(s=>this.tfs.some(tf=>(((this.results[s.key] || {})[tf] || {}).div || []).length));
-    $('scanSummary').innerHTML = `ダイバージェンス 確定 <b class="dvc">${divs}</b> 件・暫定 <b class="dvc">${divsP}</b> 件　／　接触中 <b>${total}</b> 件` + (total ? '：' + G.symbols.flatMap(s=>this.tfs.filter(tf=>((this.results[s.key] || {})[tf] || {}).contact).map(tf=>`${esc(s.name)} ${tf}（${gkTouchLabel(this.results[s.key][tf].touches)}）`)).join('、') : '');
-    let html = '<table><thead><tr><th>銘柄</th>' + this.tfs.map(t=>`<th>${t}</th>`).join('') + '</tr></thead><tbody>';
-    for (const s of syms) html += `<tr><th>${esc(s.name)}</th>` + this.tfs.map(tf=>this.cell(s, tf)).join('') + '</tr>';
-    if (!syms.length) html += `<tr><td colspan="${this.tfs.length + 1}" class="sc-empty">${this.onlyContact || this.onlyDiv ? '条件に合う銘柄はありません' : '銘柄がありません'}</td></tr>`;
-    $('scanTable').innerHTML = html + '</tbody></table>';
     if (!this.loading) this.paintStatus();
   },
   // マスをタップ：その銘柄・時間足のチャートへ
@@ -3699,9 +3668,6 @@ function wireScan(){
   $('scanBtn').onclick = ()=>Scanner.on ? Scanner.close() : Scanner.open();
   $('scanClose').onclick = ()=>Scanner.close();
   $('scanRefresh').onclick = ()=>{ Scanner.seq++; Scanner.loading = false; Scanner.refresh(false); };
-  $('scanOnly').onchange = ()=>{ Scanner.onlyContact = $('scanOnly').checked; Scanner.save(); Scanner.render(); };
-  $('scanDiv').onchange = ()=>{ Scanner.onlyDiv = $('scanDiv').checked; Scanner.save(); Scanner.render(); };
-  $('scanSort').onchange = ()=>{ Scanner.sortContact = $('scanSort').checked; Scanner.save(); Scanner.render(); };
   $('scanInt').onchange = ()=>{ Scanner.interval = +$('scanInt').value; Scanner.save(); Scanner.paintStatus(); Scanner.schedule(); };
   // 見出しをタップで折りたたみ
   const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderZoneDiv(); return true; };
@@ -3712,7 +3678,6 @@ function wireScan(){
     const c = e.target.closest('.zd-chip'); if (c){ Scanner.openChart(c.dataset.sym, c.dataset.tf); return; }
     const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, tr.dataset.tf);
   };
-  $('scanTable').onclick = e=>{ const td = e.target.closest('td[data-sym]'); if (td) Scanner.openChart(td.dataset.sym, td.dataset.tf); };
   window.addEventListener('hashchange', ()=>{ if (location.hash === '#scan') Scanner.open(); else Scanner.close(); });
   document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState === 'visible' && Scanner.on){ Scanner.seq++; Scanner.loading = false; Scanner.refresh(false); } });
 }
