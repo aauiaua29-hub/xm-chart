@@ -798,6 +798,7 @@ const GK_DEFAULTS = {
   riskAmt:0,       // ロット計算の許容損失（口座通貨。0＝計算しない）
   setupZoneTfs:{D1:true, H4:true, H1:true, M30:true, M15:true},   // セットアップに使うZONEの時間足
   setupDivTfs:{D1:true, H4:true, H1:true, M30:true, M15:true, M5:true},
+  slMode:'div2',   // SLの位置：'div2'＝ダイバージェンスの2点目、'fib1'＝ZONEの時間足のフィボ1（どちらもスプレッドを加味）
   setupTrig:'M1',  // エントリーのトリガー（マーク・ブレイクを見る足）：'M1' または 'M5'   // セットアップに使うダイバージェンスの時間足（ZONEの時間足以下のうち）
 };
 let GKS = null;   // 設定（端末ごとに保存）
@@ -2569,6 +2570,11 @@ const GK_SETUP_ZONE_TFS = ['D1','H4','H1','M30','M15'], GK_SETUP_BLOCK_TFS = ['M
 const GK_SETUP_LANE_TFS = ['M5','M15','M30','H1','H4','D1'];
 // エントリーのトリガーの時間足（マークとブレイクを見る足）：'M1' または 'M5'
 function gkSetupTrig(){ return gkSettings().setupTrig === 'M5' ? 'M5' : 'M1'; }
+// SLの位置：'div2'（ダイバージェンスの2点目。初期値）／'fib1'（ZONEの時間足のフィボ1）
+function gkSlMode(){ return gkSettings().slMode === 'fib1' ? 'fib1' : 'div2'; }
+// スプレッドを加味する前のSL。ext：2点目（トリガー足の高値・安値）。2点目がわからないときはフィボ1
+function gkSlPick(fib1, ext){ return gkSlMode() === 'div2' && ext != null && isFinite(ext) ? {raw:+ext, by:'div2'} : {raw:fib1, by:'fib1'}; }
+const gkSlByText = by => by === 'div2' ? '2点目' : 'フィボ';
 function gkTrigText(tf){ return gkTFText(TF_SEC[tf || gkSetupTrig()] / 60); }
 // ZONEの時間足以下で、設定で選んだダイバージェンスの時間足
 function gkSetupDivTfs(ztf){ const zi = TIMEFRAMES.indexOf(ztf), sel = gkSettings().setupDivTfs || {}; return GK_SETUP_LANE_TFS.filter(tf=>TIMEFRAMES.indexOf(tf) <= zi && sel[tf] !== false).reverse(); }
@@ -2954,7 +2960,16 @@ function gkBuildSettings(box, onChange){
   stg.innerHTML = '<option value="M1">1m足（1mのマークを1mの終値でブレイク）</option><option value="M5">5m足（5mのマークを5mの終値でブレイク）</option>';
   stg.value = S.setupTrig === 'M5' ? 'M5' : 'M1'; stg.onchange = ()=>{ S.setupTrig = stg.value; gkSave(); onChange(); };
   ltg.appendChild(stg); rtg.appendChild(ltg);
-  fsd.append(rzt, rdt, rsd, rtg, nsd); wrap.appendChild(fsd);
+  // SLの位置（2点目／フィボ1）
+  const rsl = document.createElement('div'); rsl.className = 'gkrow';
+  const lsl = document.createElement('label'); lsl.className = 'chip'; lsl.textContent = 'SLの位置 ';
+  const ssl = document.createElement('select');
+  ssl.innerHTML = '<option value="div2">ダイバージェンスの2点目（高値・安値）</option><option value="fib1">ZONEの時間足のフィボ1</option>';
+  ssl.value = S.slMode === 'fib1' ? 'fib1' : 'div2'; ssl.onchange = ()=>{ S.slMode = ssl.value; gkSave(); onChange(); };
+  lsl.appendChild(ssl); rsl.appendChild(lsl);
+  const nsl = document.createElement('p'); nsl.className = 'note'; nsl.style.margin = '4px 0 0';
+  nsl.textContent = 'SL＝選んだ価格に、売りはスプレッドを足し・買いは引いた価格（TPはZONEの時間足のフィボ0に同じくスプレッドを加味）。ロット計算・スプレッドの比率・Discordの通知・セットアップのポジション（これからブレイクするもの）に反映します。';
+  fsd.append(rzt, rdt, rsd, rtg, rsl, nsl, nsd); wrap.appendChild(fsd);
   // ロット計算（許容損失）
   const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
   const rl = document.createElement('div'); rl.className = 'gkrow';
@@ -2963,13 +2978,13 @@ function gkBuildSettings(box, onChange){
   il.onchange = ()=>{ const v = parseFloat(il.value); if (!(v >= 0)){ il.value = +S.riskAmt || 0; return; } S.riskAmt = v; gkSave(); onChange(); };
   ll.append(il, document.createTextNode(' ' + (G.currency && G.currency !== 'JPY' ? G.currency : '円'))); rl.appendChild(ll);
   const nl = document.createElement('p'); nl.className = 'note'; nl.style.margin = '6px 0 0';
-  nl.textContent = 'SL（ZONEの時間足のフィボ1）に届いたときの損失（エントリー〜SLの幅＋今のスプレッド）がこの金額以下になる最大のロット（MT5のロットの刻みで切り捨て）を、一覧のセットアップ・ポジションとDiscordの通知に出します。0なら出しません。EAが1.40以降である必要があります（ティック価値などを送るため）。発注はしません。';
+  nl.textContent = 'SL（「SLの位置」で選んだ価格にスプレッドを加味）に届いたときの損失がこの金額以下になる最大のロット（MT5のロットの刻みで切り捨て）を、一覧のセットアップ・ポジションとDiscordの通知に出します。0なら出しません。EAが1.40以降である必要があります（ティック価値などを送るため）。発注はしません。';
   rl.appendChild(document.createElement('span')); fl.append(rl, nl); wrap.appendChild(fl);
   // VPSの通知（Discord）との連動
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONE・Divの時間足、ダイバージェンスの種類、エントリーのトリガー）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONE・Divの時間足、ダイバージェンスの種類、エントリーのトリガー、SLの位置）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -3352,9 +3367,9 @@ const Scanner = {
         const dv = (sell ? x.price - x.mark : x.mark - x.price) * mul;   // 正：まだブレイクしていない側
         dist = (unit === 'pips' ? dv.toFixed(1) : Math.round(dv)) + unit;
       }
-      // ロット：エントリー＝1mマーク、SL＝ZONEの時間足のフィボ1（今の値）。ZONEの時間足ごと
+      // ロット：エントリー＝1mマーク、SL＝SLの位置の設定（2点目／フィボ1。今のスプレッドを加味）。ZONEの時間足ごと
       let lot = '';
-      if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir), sp = this.spread[sym.key]; const l = f && gkLotSize(sym.spec, x.mark, gkSpAdj(f.sl, x.dir, gkSpPx(sp, dg)), sp, risk); return `${gkTFText(TF_SEC[ztf] / 60)} ` + (!sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)); }).join('<br>')}</td>`;
+      if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir), sp = this.spread[sym.key]; const l = f && gkLotSize(sym.spec, x.mark, gkSpAdj(gkSlPick(f.sl, x.ext).raw, x.dir, gkSpPx(sp, dg)), sp, risk); return `${gkTFText(TF_SEC[ztf] / 60)} ` + (!sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)); }).join('<br>')}</td>`;
       html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="${gkTrigText()}マーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     $('scanSetup').innerHTML = html + '</tbody></table>';
@@ -3384,7 +3399,8 @@ const Scanner = {
     if (!f){ delete this.spos[key]; return; }
     // SL・TPはエントリー時のスプレッドを加味（売り：＋、買い：−）。フィボそのものは fsl・ftp に残す
     const sp = this.spread[sym.key] != null ? this.spread[sym.key] : null, spx = gkSpPx(sp, sym.digits);
-    Object.assign(p, {state:'open', brokeT, brokeBy:by || 'close', entry: i >= 0 ? gkBreakPrice(m1[i], by) : p.mark, sl:gkSpAdj(f.sl, p.dir, spx), tp:gkSpAdj(f.tp, p.dir, spx), fsl:f.sl, ftp:f.tp, spx, sp, chk: by === 'open' ? brokeT - 1 : brokeT, openedAt:Date.now(), trig:gkSetupTrig(), tsec:TF_SEC[gkSetupTrig()]});
+    const pk = gkSlPick(f.sl, p.ext);   // SLの位置（2点目／フィボ1）
+    Object.assign(p, {state:'open', brokeT, brokeBy:by || 'close', entry: i >= 0 ? gkBreakPrice(m1[i], by) : p.mark, sl:gkSpAdj(pk.raw, p.dir, spx), tp:gkSpAdj(f.tp, p.dir, spx), slRaw:pk.raw, slBy:pk.by, fsl:f.sl, ftp:f.tp, spx, sp, chk: by === 'open' ? brokeT - 1 : brokeT, openedAt:Date.now(), trig:gkSetupTrig(), tsec:TF_SEC[gkSetupTrig()]});
     const l = gkLotSize(sym.spec, p.entry, p.sl, this.spread[sym.key], +gkSettings().riskAmt || 0);   // ブレイク時点の許容損失・スプレッドで
     if (l){ if (l.under) p.lotUnder = true; else { p.lots = +l.lots.toFixed(l.dec); p.lotLoss = l.loss; } }
     gkSposCheck(p, m1);
@@ -3439,7 +3455,7 @@ const Scanner = {
     const open = store.get('scanSposOpen', true);
     let html = `<div class="st-head" data-fold="scanSposOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップのポジション（ブレイク後） 保有中 <b>${nOpen}</b> 件` +
       (nTp + nSl ? `　決済 TP ${nTp}・SL ${nSl}` : '') +
-      `<span class="note">　トリガー足（${gkTrigText()}）のマークのブレイク（確定足の終値、または足の始値がマークの外）でエントリー。SL＝ZONEの時間足のフィボ1、TP＝フィボ0（ブレイクした時点の値）に、エントリー時のスプレッドを売りは足し・買いは引いた価格。到達は買いはBid（チャート）、売りはAsk（チャート＋エントリー時のスプレッド）で判定。どちらかに届くまで表示し、決済後は24時間残します。見つけた時点ですでにブレイク済みのもの・ブレイク時にセットアップの条件が外れていたものは表示しません。損益はスプレッド込み（買いはエントリー時、売りの保有中は今のスプレッド）。` +
+      `<span class="note">　トリガー足（${gkTrigText()}）のマークのブレイク（確定足の終値、または足の始値がマークの外）でエントリー。SL＝「SLの位置」の設定（ダイバージェンスの2点目、またはZONEの時間足のフィボ1）、TP＝ZONEの時間足のフィボ0（ブレイクした時点の値）に、エントリー時のスプレッドを売りは足し・買いは引いた価格。到達は買いはBid（チャート）、売りはAsk（チャート＋エントリー時のスプレッド）で判定。どちらかに届くまで表示し、決済後は24時間残します。見つけた時点ですでにブレイク済みのもの・ブレイク時にセットアップの条件が外れていたものは表示しません。損益はスプレッド込み（買いはエントリー時、売りの保有中は今のスプレッド）。` +
       (G.demo ? 'デモはこの端末で判定' : 'VPSの通知プログラムが24時間判定した記録' + (this.sposRemote && this.sposRemote._updated ? `（最終記録 ${fmtJst(+this.sposRemote._updated + G.serverOffset).split(' ')[1]}）` : '')) + '</span></div>' +
       (!G.demo && this.sposErr ? `<div class="st-empty warn">${esc(this.sposErr)}</div>` : '');
     if (!open){ el.innerHTML = html; return; }
@@ -3457,7 +3473,7 @@ const Scanner = {
       }
     }
     const anyLot = risk > 0 || rows.some(r=>r.lot);
-    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL（フィボ1）</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
     for (const r of rows){
       const p = r.p, sym = r.sym, dg = sym.digits, buy = p.dir === 1, done = p.state === 'closed';
@@ -3469,7 +3485,7 @@ const Scanner = {
       html += `<tr class="${done ? 'done' : ''}" data-sym="${esc(sym.key)}" data-tf="M1"><th>${esc(sym.name)}　<span class="${buy ? 'up' : 'dn'}">${buy ? '買い' : '売り'}</span></th>` +
         `<td data-l="ZONE">${gkTFText(TF_SEC[p.ztf] / 60)}</td>` +
         `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の${gkTrigText(p.trig || 'M1')}足の${p.brokeBy === 'open' ? '始値' : '終値'}で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
-        `<td data-l="SL（フィボ1）">${(+p.sl).toFixed(dg)}${p.fsl != null ? `<span class="note">（フィボ ${(+p.fsl).toFixed(dg)}${buy ? '−' : '＋'}スプレッド）</span>` : ''}${dist(p.sl)}</td>` +
+        `<td data-l="SL">${(+p.sl).toFixed(dg)}${p.fsl != null ? `<span class="note">（${gkSlByText(p.slBy)} ${(+(p.slRaw != null ? p.slRaw : p.fsl)).toFixed(dg)}${buy ? '−' : '＋'}スプレッド）</span>` : ''}${dist(p.sl)}</td>` +
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${p.ftp != null ? `<span class="note">（フィボ ${(+p.ftp).toFixed(dg)}${buy ? '−' : '＋'}スプレッド）</span>` : ''}${dist(p.tp)}</td>` +
         `<td data-l="スプレッド">${(()=>{ const now = p.sp == null, sp = now ? this.spread[sym.key] : p.sp, sr = gkSpreadRatio(dg, sp, p.entry, p.sl, p.tp); return !sr ? '–' : `${this.pipAbs(sym, sr.sp)}<span class="note">（SL幅の${gkPct(sr.slPct)}・TP幅の${gkPct(sr.tpPct)}${now ? '・今の値' : '・エントリー時'}）</span>`; })()}</td>` +
         (anyLot ? `<td data-l="ロット">${this.posLotHtml(r.lot)}</td>` : '') +
@@ -3686,7 +3702,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
