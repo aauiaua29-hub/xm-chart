@@ -149,6 +149,7 @@
   #scanSpos tbody tr{cursor:pointer} #scanSpos tbody tr:hover{background:rgba(255,255,255,.04)}
   #scanSetup .rci,#scanSpos .rci{color:#c9ced6;font-weight:700;white-space:nowrap} #scanSetup .rci.ru,#scanSpos .rci.ru{color:#26a69a} #scanSetup .rci.rd,#scanSpos .rci.rd{color:#ef5350}
   #scanSetup .pb,#scanSpos .pb{color:#c9ced6;font-weight:700;white-space:nowrap} #scanSetup .pb.pg,#scanSpos .pb.pg{color:#26a69a} #scanSetup .pb.pn,#scanSpos .pb.pn{color:#ef5350}
+  #scanSetup .rr-ok{color:#26a69a;font-size:12px;font-weight:700} #scanSetup .rr-ng{color:#ef5350;font-size:12px;font-weight:700}
   #scanSpos .up{color:#66bb6a;font-weight:700} #scanSpos .dn{color:#ffa726;font-weight:700}
   #scanSpos .st-wait{color:#ffd54f;font-weight:700} #scanSpos .st-brk{color:#9aa0a6}
   #scanSpos .st-why{font-size:12px;color:#c9ced6;white-space:normal;min-width:220px}
@@ -793,7 +794,8 @@ const GK_DEFAULTS = {
   riskAmt:0,       // ロット計算の許容損失（口座通貨。0＝計算しない）
   setupZoneTfs:{D1:true, H4:true, H1:true, M30:true, M15:true},   // セットアップに使うZONEの時間足
   setupDivTfs:{D1:true, H4:true, H1:true, M30:true, M15:true, M5:true},
-  slMode:'div2',   // SLの位置：'div2'＝ダイバージェンスの2点目、'fib1'＝ZONEの時間足のフィボ1（どちらもスプレッドを加味）
+  slMode:'div2',
+  rrCheck:true,    // RR1:1チェック：SL幅と同じ幅の利益の価格（RR1:1）がフィボ0のラインを超えるなら見送る（TPはフィボ0のまま）   // SLの位置：'div2'＝ダイバージェンスの2点目、'fib1'＝ZONEの時間足のフィボ1（どちらもスプレッドを加味）
   setupTrig:'M1',  // エントリーのトリガー（マーク・ブレイクを見る足）：'M1' または 'M5'   // セットアップに使うダイバージェンスの時間足（ZONEの時間足以下のうち）
 };
 let GKS = null;   // 設定（端末ごとに保存）
@@ -2570,6 +2572,15 @@ function gkSlMode(){ return gkSettings().slMode === 'fib1' ? 'fib1' : 'div2'; }
 // スプレッドを加味する前のSL。ext：2点目（トリガー足の高値・安値）。2点目がわからないときはフィボ1
 function gkSlPick(fib1, ext){ return gkSlMode() === 'div2' && ext != null && isFinite(ext) ? {raw:+ext, by:'div2'} : {raw:fib1, by:'fib1'}; }
 const gkSlByText = by => by === 'div2' ? '2点目' : 'フィボ';
+// RR1:1チェック（初期値オン）
+function gkRrOn(){ return gkSettings().rrCheck !== false; }
+// entry：エントリー（待機中はマーク）、sl：SL（スプレッドを加味した価格）、fib0：ZONEの時間足のフィボ0のライン。
+// RR1:1の価格（エントリー ± SL幅）がフィボ0を超えたら ok:false。TPはフィボ0のまま（RR1:1にはしない）。d：SL幅、room：エントリー〜フィボ0の幅
+function gkRrCheck(dir, entry, sl, fib0){
+  if (entry == null || sl == null || fib0 == null || !isFinite(entry) || !isFinite(sl) || !isFinite(fib0)) return null;
+  const d = Math.abs(entry - sl), room = (fib0 - entry) * dir;
+  return {ok: room >= d - 1e-9, d, room, rr: entry + dir * d};
+}
 function gkTrigText(tf){ return gkTFText(TF_SEC[tf || gkSetupTrig()] / 60); }
 // ZONEの時間足以下で、設定で選んだダイバージェンスの時間足
 function gkSetupDivTfs(ztf){ const zi = TIMEFRAMES.indexOf(ztf), sel = gkSettings().setupDivTfs || {}; return GK_SETUP_LANE_TFS.filter(tf=>TIMEFRAMES.indexOf(tf) <= zi && sel[tf] !== false).reverse(); }
@@ -3045,7 +3056,15 @@ function gkBuildSettings(box, onChange){
   lsl.appendChild(ssl); rsl.appendChild(lsl);
   const nsl = document.createElement('p'); nsl.className = 'note'; nsl.style.margin = '4px 0 0';
   nsl.textContent = 'SL＝選んだ価格に、売りはスプレッドを足し・買いは引いた価格（TPはZONEの時間足のフィボ0に同じくスプレッドを加味）。ロット計算・スプレッドの比率・Discordの通知・セットアップのポジション（これからブレイクするもの）に反映します。';
-  fsd.append(rzt, rdt, rsd, rtg, rsl, nsl, nsd); wrap.appendChild(fsd);
+  // RR1:1チェック
+  const rrr = document.createElement('div'); rrr.className = 'gkrow';
+  const lrr = document.createElement('label'); lrr.className = 'chip';
+  const crr = document.createElement('input'); crr.type = 'checkbox'; crr.checked = S.rrCheck !== false;
+  crr.onchange = ()=>{ S.rrCheck = crr.checked; gkSave(); onChange(); };
+  lrr.append(crr, ' RR1:1チェック（SL幅と同じ幅の利益がフィボ0までに取れないときは見送る）'); rrr.appendChild(lrr);
+  const nrr = document.createElement('p'); nrr.className = 'note'; nrr.style.margin = '4px 0 0';
+  nrr.textContent = 'エントリー〜SLの幅（SL幅）と同じ幅だけ利益方向に進んだ価格が、ZONEの時間足のフィボ0のラインを超えるときは見送り（ポジションにせず、ブレイク通知は「見送り」）。TPはフィボ0のままです。待機中はマークでエントリーした場合の見込み。';
+  fsd.append(rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, nsd); wrap.appendChild(fsd);
   // ロット計算（許容損失）
   const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
   const rl = document.createElement('div'); rl.className = 'gkrow';
@@ -3403,6 +3422,19 @@ const Scanner = {
     const ps = gkPbParts(r, dg); if (!ps.length) return '<span class="note">–</span>';
     return ps.map(p=>`<span class="pb ${p.good > 0 ? 'pg' : p.good < 0 ? 'pn' : ''}">${esc(p.t)}</span>` + (p.sub ? `<span class="note">（${esc(p.sub)}）</span>` : '')).join('<br>');
   },
+  // RR1:1チェック（マークでエントリーした場合の見込み）。ZONEの時間足ごと、同じ結果なら1つにまとめる
+  rrHtml(sym, r, x){
+    if (!gkRrOn()) return '';
+    const spx = gkSpPx(this.spread[sym.key], sym.digits);
+    const xs = r.ztfs.map(ztf=>{
+      const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir); if (!f) return null;
+      const c = gkRrCheck(x.dir, x.mark, gkSpAdj(gkSlPick(f.sl, x.ext).raw, x.dir, spx), f.tp); return c ? [ztf, c] : null;
+    }).filter(Boolean);
+    if (!xs.length) return '';
+    const one = c=>c.ok ? '<span class="rr-ok">RR1:1 OK</span>' : `<span class="rr-ng">RR1:1 見送り</span><span class="note">（SL幅 ${this.pipAbs(sym, c.d)}・フィボ0まで ${c.room > 0 ? this.pipAbs(sym, c.room) : 'なし'}）</span>`;
+    const hs = xs.map(([ztf, c])=>[ztf, one(c)]);
+    return '<br>' + (hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'));
+  },
   pbOf(sym, x, ztf, entry, upto){
     return gkPriceBand({dir:x.dir, lane:((this.results[sym.key] || {})[ztf] || {}).lane, ext:x.ext, entry, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
   },
@@ -3447,6 +3479,7 @@ const Scanner = {
       if (x.status === 'OK'){
         mark = `<b>${(+x.mark).toFixed(dg)}</b><span class="note">（${x.kind}）</span>`;
         state = x.brokeT ? `<span class="st-brk">ブレイク済 ${fmtJst(x.brokeT).split(' ')[1]}${x.brokeBy === 'open' ? '（始値）' : ''}</span>` : '<span class="st-wait">待機中</span>';
+        state += this.rrHtml(sym, r, x);
         const dv = (sell ? x.price - x.mark : x.mark - x.price) * mul;   // 正：まだブレイクしていない側
         dist = (unit === 'pips' ? dv.toFixed(1) : Math.round(dv)) + unit;
       }
@@ -3492,6 +3525,10 @@ const Scanner = {
       p.pb = r ? {rej:r.rej ? {k:r.rej.k, n:r.rej.n, d:r.rej.d} : null, path:r.path ? {k:r.path.k, price:r.path.price != null ? r.path.price : null} : null} : null; }
     const l = gkLotSize(sym.spec, p.entry, p.sl, this.spread[sym.key], +gkSettings().riskAmt || 0);   // ブレイク時点の許容損失・スプレッドで
     if (l){ if (l.under) p.lotUnder = true; else { p.lots = +l.lots.toFixed(l.dec); p.lotLoss = l.loss; } }
+    // RR1:1チェック：RR1:1の価格がフィボ0のラインを超えるなら見送り（一覧に出さず、SL/TPも追わない）
+    const rr = gkRrCheck(p.dir, p.entry, p.sl, f.tp);
+    if (rr) p.rr = {ok:rr.ok, d:rr.d, room:rr.room};
+    if (gkRrOn() && rr && !rr.ok){ p.state = 'skipped'; return; }
     gkSposCheck(p, m1);
   },
   sposCheck(p, m1){ return gkSposCheck(p, m1); },
@@ -3534,7 +3571,7 @@ const Scanner = {
     const rows = [], src = G.demo ? this.sposAll() : (this.sposRemote || {});
     for (const [key, p] of Object.entries(src)){
       if (key.startsWith('_') || !p || p.state === 'watch' || !p.sym) continue;
-      if (p.noticed === false || p.gone) continue;   // 見つけた時点でブレイク済み・ブレイク時に条件が外れていたものは表示しない
+      if (p.noticed === false || p.gone || p.state === 'skipped') continue;   // 見つけた時点でブレイク済み・ブレイク時に条件が外れていた・RR1:1チェックで見送ったものは表示しない
       const sym = G.symbols.find(s=>s.key === p.sym); if (!sym) continue;
       const m1 = (this.data[p.sym] || {})[G.demo ? (p.trig || 'M1') : 'M1'], R = Object.values(this.results[p.sym] || {}).find(r=>r && r.ok);
       const price = p.state === 'open' ? (m1 && m1.length ? m1[m1.length - 1].c : R ? R.price : null) : p.exit;
@@ -3775,7 +3812,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode', 'rrCheck'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
