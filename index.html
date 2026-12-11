@@ -2711,7 +2711,7 @@ function gkPbParts(r, dg){
   if (!r) return [];
   const out = [];
   if (r.rej) out.push(r.rej.k ? {t:`2点目 ${r.rej.k}`, sub:`帯で終えた足 ${r.rej.d}/${r.rej.n}本`, good: r.rej.k === '拒否' ? 1 : r.rej.k === '受け入れ' ? -1 : 0} : {t:'2点目 判定不可', sub:`帯に触れた足 ${r.rej.n}本`, good:0});
-  if (r.path) out.push(r.path.k === '空き' ? {t:'TPまで 空き', sub:'', good:1} : {t:`TPまで 厚い帯あり`, sub:`${(+r.path.price).toFixed(dg)}付近`, good:-1});
+  if (r.path) out.push(r.path.k === '空き' ? {t:'TPまで 空き🔵', sub:'', good:1} : {t:'TPまで 厚い帯あり❌', sub:`${(+r.path.price).toFixed(dg)}付近`, good:-1});
   return out;
 }
 const gkPbText = (r, dg)=>gkPbParts(r, dg).map(p=>p.t + (p.sub ? `（${p.sub}）` : '')).join('／') || '–';
