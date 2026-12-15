@@ -150,6 +150,7 @@
   #scanSetup .rci,#scanSpos .rci{color:#c9ced6;font-weight:700;white-space:nowrap} #scanSetup .rci.ru,#scanSpos .rci.ru{color:#26a69a} #scanSetup .rci.rd,#scanSpos .rci.rd{color:#ef5350}
   #scanSetup .pb,#scanSpos .pb{color:#c9ced6;font-weight:700;white-space:nowrap} #scanSetup .pb.pg,#scanSpos .pb.pg{color:#26a69a} #scanSetup .pb.pn,#scanSpos .pb.pn{color:#ef5350}
   #scanSetup .rr-ok{color:#26a69a;font-size:12px;font-weight:700} #scanSetup .rr-ng{color:#ef5350;font-size:12px;font-weight:700}
+  #scanSetup .wv-ok,#scanSpos .wv-ok{color:#4db6ac;font-size:12px;white-space:nowrap} #scanSetup .wv-ng,#scanSpos .wv-ng{color:#ef7672;font-size:12px;white-space:nowrap} #scanSpos .rr-ng{color:#ef5350;font-size:12px;font-weight:700}
   #scanSpos .up{color:#66bb6a;font-weight:700} #scanSpos .dn{color:#ffa726;font-weight:700}
   #scanSpos .st-wait{color:#ffd54f;font-weight:700} #scanSpos .st-brk{color:#9aa0a6}
   #scanSpos .st-why{font-size:12px;color:#c9ced6;white-space:normal;min-width:220px}
@@ -795,6 +796,7 @@ const GK_DEFAULTS = {
   setupZoneTfs:{D1:true, H4:true, H1:true, M30:true, M15:true},   // セットアップに使うZONEの時間足
   setupDivTfs:{D1:true, H4:true, H1:true, M30:true, M15:true, M5:true},
   slMode:'div2',
+  wvMin:0,         // 波フィルター：ブレイク時の「波の分析」の✓がこの数未満なら見送り（0＝使わない）
   rrCheck:true,    // RR1:1チェック：SL幅と同じ幅の利益の価格（RR1:1）がフィボ0のラインを超えるなら見送る（TPはフィボ0のまま）   // SLの位置：'div2'＝ダイバージェンスの2点目、'fib1'＝ZONEの時間足のフィボ1（どちらもスプレッドを加味）
   setupTrig:'M1',  // エントリーのトリガー（マーク・ブレイクを見る足）：'M1' または 'M5'   // セットアップに使うダイバージェンスの時間足（ZONEの時間足以下のうち）
 };
@@ -1869,7 +1871,8 @@ class GKPanel {
   async mtfLoad(tf, seq, key){
     try{
       // RCIの条件で過去の足まで判定するので、その時間足は多めに読む
-      const n = this.rciTfs().includes(tf) ? MAX_BARS : GK_FETCH;
+      // セットアップのマークに出す「波の分析」は5m・15mで波の起点までさかのぼるので、トリガー足のチャートでは多めに読む
+      const n = this.rciTfs().includes(tf) || ((tf === 'M5' || tf === 'M15') && gkSettings().setupMarks && this.p.tf === gkSetupTrig()) ? MAX_BARS : GK_FETCH;
       const bars = Replay.active ? await Replay.get(key, tf) : await G.src.history(key, tf, n);
       if (seq !== this.mtfSeq) return;
       this.mtfData[tf] = Replay.active ? bars : bars.slice();
@@ -1889,15 +1892,19 @@ class GKPanel {
     if (!this.mtfWanted()){ this.mtfPts = []; this.mtfSetups = []; return []; }
     const now = performance.now();
     if (!Replay.active && !(this.mtfDirty && now - this.mtfAt >= 1000)) return this.mtfPts;
-    const out = [], S = gkSettings(), lanes = {};
+    const out = [], S = gkSettings(), lanes = {}, vb = {};
     for (const tf of this.mtfTfsGk()){
       let bars = this.mtfData[tf]; if (!bars) continue;
       if (Replay.active) bars = Replay.view(bars, TF_SEC[tf], this.p.replayStep, Replay.T);
+      vb[tf] = bars;
       const e = gkLaneCompute(bars.length > GK_FETCH ? bars.slice(-GK_FETCH) : bars, tf);
       if (e.ready) lanes[tf] = e;
     }
     if (S.divLines && S.mtfDivPts) for (const tf of GKD_TFS) if (S.mtfDivTfs[tf] && lanes[tf]) for (const d of (lanes[tf].divP || [])) out.push({tf, d});
     this.mtfSetups = (S.setupMarks && this.p.tf === gkSetupTrig()) ? gkSetupFind(lanes).map(s=>Object.assign(s, gkSetupMark(this.p.bars, s))) : [];
+    // 波の分析（一覧・通知と同じ計算。足はチャートの足と読み込んだ各時間足）
+    vb[this.p.tf] = this.p.bars;
+    for (const s of this.mtfSetups) if (s.status === 'OK') s.wv = gkWave({dir:s.dir, ztf:s.ztf, lane:lanes[s.ztf], dtf:s.dtf, dlane:lanes[s.dtf], d:s.d, upto:s.brokeT || null, barsOf:tf=>vb[tf]});
     this.mtfPts = out; this.mtfDirty = false; this.mtfAt = now;
     return out;
   }
@@ -2218,8 +2225,9 @@ class GKPanel {
       for (const s of (this.mtfSetups || [])){
         if (s.status !== 'OK') continue;
         const key = s.dir + ':' + s.mark + ':' + s.k;
-        if (!grp.has(key)) grp.set(key, {li:s.k, mark:s.mark, kind:s.kind, dir:s.dir, ext:s.ext, brokeT:s.brokeT, reasons:[]});
-        const r = gkSetupReason(s); if (!grp.get(key).reasons.includes(r)) grp.get(key).reasons.push(r);
+        if (!grp.has(key)) grp.set(key, {li:s.k, mark:s.mark, kind:s.kind, dir:s.dir, ext:s.ext, brokeT:s.brokeT, reasons:[], exs:[]});
+        const g = grp.get(key), r = gkSetupReason(s); if (!g.reasons.includes(r)) g.reasons.push(r);
+        if (s.wv && !g.exs.some(e=>e.ztf === s.ztf && e.dtf === s.dtf)) g.exs.push({ztf:s.ztf, dtf:s.dtf, r:s.wv});
       }
       m.setups = [...grp.values()];
     }
@@ -2460,7 +2468,13 @@ class GKPanel {
           }
           // 右端（建玉・Askなどの価格ラベルの分はあける）から左に向けて置く。画面が狭いときは短い表記・小さい文字
           const rx = W - (small ? 44 : 75), avail = Math.max(60, rx - 6);
-          let lines = [`${q.dir === -1 ? '売り' : '買い'}ライン ${(+q.mark).toFixed(dg)}（${q.kind}）` + (q.brokeT ? `　ブレイク済 ${fmtJst(q.brokeT).split(' ')[1]}` : '　待機中'), ...q.reasons];
+          // 波の分析（短く「波 5/7」。ZONE×Divの組み合わせが複数あって数が違うときだけ「1H×15m 波 5/7」）。✓が7割以上＝緑、3割以下＝赤
+          const exU = []; for (const e of (q.exs || [])){ const t = gkWvShort(e.r); if (!exU.some(u=>u.t === t)) exU.push({t, e}); }
+          const exCol = r=>gkWvGood(r) > 0 ? '#26a69a' : gkWvGood(r) < 0 ? '#ef5350' : '#c9ced6';
+          const exFull = exU.map(u=>({t:(exU.length > 1 ? `${gkTFText(TF_SEC[u.e.ztf] / 60)}×${gkTFText(TF_SEC[u.e.dtf] / 60)} ` : '') + u.t, col:exCol(u.e.r)}));
+          const exShort = exFull;
+          let lines = [`${q.dir === -1 ? '売り' : '買い'}ライン ${(+q.mark).toFixed(dg)}（${q.kind}）` + (q.brokeT ? `　ブレイク済 ${fmtJst(q.brokeT).split(' ')[1]}` : '　待機中'), ...q.reasons, ...exFull.map(x=>x.t)];
+          let cols = [col, ...q.reasons.map(()=>'#c9ced6'), ...exFull.map(x=>x.col)];
           let f0 = fs, f1 = fs - 1;
           const width = ()=>{ let w = 0; lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; w = Math.max(w, ctx.measureText(t).width); }); return w; };
           if (small || width() > avail){
@@ -2468,7 +2482,8 @@ class GKPanel {
             const kind = q.kind.replace(/^(1m|5m)/, '').replace('直前の', '直前');
             const rs = q.reasons.map(r=>r.replace(/接触中\(([^)]*)\)/, '($1)').replace('_Div(暫定)', '?').replace('_Div', ''));
             const rl = []; for (let i = 0; i < rs.length; i += 2) rl.push(rs.slice(i, i + 2).join(' / '));
-            lines = [`${q.dir === -1 ? '売' : '買'} ${(+q.mark).toFixed(dg)} ${kind} ` + (q.brokeT ? `済${fmtJst(q.brokeT).split(' ')[1]}` : '待機'), ...rl];
+            lines = [`${q.dir === -1 ? '売' : '買'} ${(+q.mark).toFixed(dg)} ${kind} ` + (q.brokeT ? `済${fmtJst(q.brokeT).split(' ')[1]}` : '待機'), ...rl, ...exShort.map(x=>x.t)];
+            cols = [col, ...rl.map(()=>'#c9ced6'), ...exShort.map(x=>x.col)];
             f0 = small ? 10 : fs; f1 = small ? 9 : fs - 1;
             if (width() > avail){ f0 = 9; f1 = 8; }
           }
@@ -2482,7 +2497,7 @@ class GKPanel {
           usedY.push({t:top, b:top + bh});
           ctx.fillStyle = 'rgba(15,17,21,.85)'; ctx.fillRect(rx - tw - 8, top, tw + 12, bh);
           ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.strokeRect(rx - tw - 8 + .5, top + .5, tw + 11, bh - 1);
-          lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; ctx.fillStyle = i ? '#c9ced6' : col; ctx.fillText(t, rx, top + 2 + lh * (i + 1) - 3); });
+          lines.forEach((t, i)=>{ ctx.font = `${i ? '' : 'bold '}${i ? f1 : f0}px sans-serif`; ctx.fillStyle = cols[i] || '#c9ced6'; ctx.fillText(t, rx, top + 2 + lh * (i + 1) - 3); });
         }
         ctx.restore();
         ctx.font = `${small ? 10 : 12}px sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
@@ -2798,6 +2813,159 @@ function gkExText(r, dir){
   const items = ['adj', 'abs', 'swp', 'rb'].filter(k=>r.items[k]).map(k=>GK_EX_NAMES[k] + (r.items[k].ok ? '✓' : '✕')).join(' ');
   return `${dir === 1 ? '売り枯れ' : '買い枯れ'} ${r.k} ${r.n}/${r.of}（${items}）` + (r.anom ? `　⚠異常足 ${r.anom}本を除外` : '');
 }
+/* ---------- 波の分析（ブレイク時のフィルター用。ZONEの時間足の A・B・C と、ダイバージェンスの時間足の D・E・F・G を比べる） ----------
+ * 買い（上昇ZONE × 強気Div）の説明。売りは価格の上下を逆にして同じ計算。
+ *  A＝フィボ1（押しの起点の安値）、B＝フィボ0（直近高値）、C＝Bのあと最初にZONEに触れた足（価格はZONEの上端）
+ *  E＝ダイバージェンスの1点目、G＝2点目（暫定を含む）、F＝EとGの間の最高値、D＝Eの手前の直近SH
+ *  「勢い」＝値幅 ÷ √本数。1本あたりの値幅（値幅÷本数）で比べると、本数の少ない波ほど必ず速く見えてしまう（値動きの幅は本数の平方根に
+ *   比例して広がるため）ので、本数の違う波どうしを公平に比べられる √本数 で割る。足は、その区間をまかなえる一番細かい時間足
+ *   （1m → 5m → …。ZONE側はZONEの時間足まで、Div側はDivの時間足まで）
+ * ZONE側
+ *  zs：BC/ABの勢い ＝ 下落（B→C）の勢い ÷ 上昇（A→B）の勢い。1未満＝上昇より下落が弱い ✓（押しの深さ＝BC幅÷AB幅 も出す）
+ *  zd：BC後半の勢い ＝ BCを本数で半分に分け、後半の勢い ÷ 前半の勢い。1未満＝ZONEに向かって減速 ✓
+ * Div側（レギュラー・ヒドゥン共通）
+ *  w1：FG/DEの勢い ＝ 2回目の下落の勢い ÷ 1回目の下落の勢い。1未満＝2回目が弱い ✓
+ *  w2：EF/DEの幅 ＝ 戻りの幅 ÷ 1回目の下落の幅。38.2%以上＝しっかり戻した ✓
+ *  w3：FG/EFの勢い ＝ 2回目の下落の勢い ÷ 戻りの勢い。1未満＝下げが上げより弱い ✓
+ *  wg：G手前の勢い ＝ F→Gの最後の1/3の勢い ÷ その前の勢い。1未満＝Gの手前で減速 ✓
+ * レギュラーだけ（GがEより安い）
+ *  w4：EG更新/FG ＝ 安値の更新幅（E−G）÷ 2回目の下落の幅。38.2%以下＝2回目の下落の大半は1点目より上で終わっている（更新が小さい）✓
+ * ヒドゥンだけ（GがEより高い）
+ *  wh：FG/EFの幅 ＝ 押し戻しの幅 ÷ 戻りの幅。61.8%以下＝浅い押し戻し ✓
+ * 結果：✓の数 n ／ 計算できた項目数 of（最大7）。計算できない項目（足が足りない・点が見つからない）は数えない */
+const GK_WV_RET = 0.382, GK_WV_EFF = 0.382, GK_WV_PB = 0.618;
+const GK_WV_TFS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+const GK_WV_KEYS = ['zs', 'zd', 'w1', 'w2', 'w3', 'w4', 'wh', 'wg'];
+// from 以降をまかなえる一番細かい足（maxTf まで）。どれも足りなければ一番粗い足
+function gkWvPick(barsOf, from, maxTf){
+  const mi = GK_WV_TFS.indexOf(maxTf); let last = null;
+  for (let i = 0; i <= mi; i++){
+    const b = barsOf(GK_WV_TFS[i]); if (!b || !b.length) continue;
+    last = {tf:GK_WV_TFS[i], bars:b};
+    if (b[0].t <= from) return last;
+  }
+  return last;
+}
+// o：{dir, ztf, lane（ZONEの時間足）, dtf, dlane（Divの時間足。Dを探すのに使う）, d（{t1, t2}）, upto（この時刻までの足。null＝今）, barsOf(tf)}
+function gkWave(o){
+  const L = o.lane, d = o.d, dir = o.dir; if (!L || !L.ready || !d || d.t1 == null || d.t2 == null) return null;
+  const v = L.st, zsec = TF_SEC[o.ztf], dsec = TF_SEC[o.dtf]; if (!zsec || !dsec) return null;
+  const end = o.upto || Infinity;
+  // 売りは上下を逆にして、買いと同じ計算にする
+  const view = (pk, from)=>pk ? pk.bars.filter(b=>b.t >= from && b.t <= end).map(b=>dir === 1 ? b : {t:b.t, o:-b.o, h:-b.l, l:-b.h, c:-b.c}) : [];
+  const lowIdx = (B, t0, t1)=>{ let k = -1; for (let i = 0; i < B.length; i++){ if (B[i].t < t0 || B[i].t >= t1) continue; if (k < 0 || B[i].l < B[k].l) k = i; } return k; };
+  const highIdx = (B, t0, t1)=>{ let k = -1; for (let i = 0; i < B.length; i++){ if (B[i].t < t0 || B[i].t >= t1) continue; if (k < 0 || B[i].h > B[k].h) k = i; } return k; };
+  const highBetween = (B, a, b)=>{ let k = -1; for (let i = a; i <= b; i++) if (k < 0 || B[i].h > B[k].h) k = i; return k; };
+  const ratio = (num, den)=>den > 0 ? num / den : Infinity, pw = (r, n)=>r / Math.sqrt(Math.max(1, n));   // pw：勢い＝値幅÷√本数
+  const items = {}, out = {items, ztf:o.ztf, dtf:o.dtf};
+  // ---- ZONE側：A（フィボ1）→ B（フィボ0）→ C（Bのあと最初のZONE接触）
+  if (v.trendDirection === dir && v.Zonecount > 0){
+    const ab = L.bar(dir === 1 ? v.fiboosiindex : v.fibomodosiindex), bb = L.bar(dir === 1 ? v.alerttakaneindex : v.alertyasuneindex);
+    const edge = dir === 1 ? +v.Zonetop : -v.Zonebottom;
+    if (ab && bb && ab.t <= bb.t && isFinite(edge)){
+      const B = view(gkWvPick(o.barsOf, ab.t, o.ztf), ab.t);
+      const kA = lowIdx(B, ab.t, ab.t + zsec), kB = highIdx(B, bb.t, bb.t + zsec);
+      let kC = -1; if (kB >= 0) for (let i = kB + 1; i < B.length; i++) if (B[i].l <= edge){ kC = i; break; }
+      if (kA >= 0 && kB >= kA && kC > kB){
+        const rAB = B[kB].h - B[kA].l, rBC = B[kB].h - edge, nAB = Math.max(1, kB - kA), nBC = kC - kB;
+        if (rAB > 0 && rBC > 0){
+          const x = pw(rBC, nBC) / pw(rAB, nAB); items.zs = {v:x, ok:x < 1, depth:rBC / rAB};
+          if (nBC >= 4){
+            const m = kB + (nBC >> 1), d1 = B[kB].h - B[m].c, d2 = B[m].c - edge;
+            const y = ratio(pw(d2, kC - m), pw(d1, m - kB)); items.zd = {v:y, ok:y < 1};
+          }
+        }
+      }
+    }
+  }
+  // ---- Div側：D（Eの手前の直近SH）→ E（1点目）→ F（E〜Gの最高値）→ G（2点目）
+  const want = dir === 1 ? 1 : -1; let pD = null;
+  for (const p of ((o.dlane && o.dlane.pivots) || [])) if (p.type === want && p.t < d.t1 && (!pD || p.t > pD.t)) pD = p;
+  const legs = from=>{
+    const B = view(gkWvPick(o.barsOf, from, o.dtf), from);
+    const kE = lowIdx(B, d.t1, d.t1 + dsec), kG = lowIdx(B, d.t2, d.t2 + dsec);
+    if (kE < 0 || kG - kE < 2) return null;
+    const kF = highBetween(B, kE + 1, kG - 1);
+    return {B, kE, kF, kG, E:B[kE].l, F:B[kF].h, G:B[kG].l};
+  };
+  const W = legs(pD ? pD.t : d.t1);
+  if (W && W.F > W.E && W.F > W.G){
+    const {B, kE, kF, kG, E, F, G} = W, rEF = F - E, rFG = F - G, nEF = kF - kE, nFG = kG - kF;
+    out.kind = G < E ? 'R' : 'H';
+    const kD = pD ? highIdx(B, pD.t, pD.t + dsec) : -1;
+    if (kD >= 0 && kD < kE && B[kD].h > E){
+      const rDE = B[kD].h - E, nDE = kE - kD;
+      const x = pw(rFG, nFG) / pw(rDE, nDE); items.w1 = {v:x, ok:x < 1};
+      const y = rEF / rDE; items.w2 = {v:y, ok:y >= GK_WV_RET};
+    }
+    { const x = pw(rFG, nFG) / pw(rEF, nEF); items.w3 = {v:x, ok:x < 1}; }
+    if (out.kind === 'R'){ const x = (E - G) / rFG; items.w4 = {v:x, ok:x <= GK_WV_EFF}; }
+    else { const x = rFG / rEF; items.wh = {v:x, ok:x <= GK_WV_PB}; }
+    // G手前の減速：E以降をまかなえる一番細かい足で、F→Gの最後の1/3と、その前を比べる
+    const W2 = legs(d.t1);
+    if (W2 && W2.kG - W2.kF >= 3){
+      const n = W2.kG - W2.kF, m = W2.kG - Math.max(1, Math.round(n / 3)), c = W2.B[m].c;
+      const x = ratio(pw(c - W2.G, W2.kG - m), pw(W2.F - c, m - W2.kF)); items.wg = {v:x, ok:x < 1};
+    }
+  }
+  const its = Object.values(items); if (!its.length) return null;
+  out.n = its.filter(x=>x.ok).length; out.of = its.length;
+  return out;
+}
+// 記録用に小さくする（値は小数3桁まで）
+function gkWvSlim(r){
+  if (!r) return null;
+  const items = {};
+  for (const k of GK_WV_KEYS) if (r.items[k]){ const x = r.items[k]; items[k] = {ok:x.ok, v:isFinite(x.v) ? Math.round(x.v * 1000) / 1000 : 99}; if (x.depth != null) items[k].depth = Math.round(x.depth * 1000) / 1000; }
+  return {n:r.n, of:r.of, kind:r.kind || null, ztf:r.ztf, dtf:r.dtf, items};
+}
+// 表示用：[{g:'zone'|'div', t:文字, ok}]。dir：1＝買い、-1＝売り
+function gkWvParts(r, dir){
+  if (!r) return [];
+  const x = v=>(v >= 9.95 ? '9.9倍超' : v.toFixed(2) + '倍'), pc = v=>Math.round(v * 100) + '%', it = r.items, out = [];
+  if (it.zs) out.push({g:'zone', t:`BC/ABの勢い ${x(it.zs.v)}`, ok:it.zs.ok, sub:it.zs.depth != null ? `${dir === 1 ? '押し' : '戻し'}${pc(it.zs.depth)}` : ''});
+  if (it.zd) out.push({g:'zone', t:`BC後半の勢い ${x(it.zd.v)}`, ok:it.zd.ok});
+  if (it.w1) out.push({g:'div', t:`FG/DEの勢い ${x(it.w1.v)}`, ok:it.w1.ok});
+  if (it.w2) out.push({g:'div', t:`EF/DEの幅 ${pc(it.w2.v)}`, ok:it.w2.ok});
+  if (it.w3) out.push({g:'div', t:`FG/EFの勢い ${x(it.w3.v)}`, ok:it.w3.ok});
+  if (it.w4) out.push({g:'div', t:`EG更新/FG ${pc(it.w4.v)}`, ok:it.w4.ok});
+  if (it.wh) out.push({g:'div', t:`FG/EFの幅 ${pc(it.wh.v)}`, ok:it.wh.ok});
+  if (it.wg) out.push({g:'div', t:`G手前の勢い ${x(it.wg.v)}`, ok:it.wg.ok});
+  return out;
+}
+const gkWvTag = r=>`${gkTFText(TF_SEC[r.ztf] / 60)}×${gkTFText(TF_SEC[r.dtf] / 60)}${r.kind ? ' ' + r.kind : ''}`;
+// 短い表記（チャートのマークの枠）：「波 5/7」
+const gkWvShort = r=>r ? `波 ${r.n}/${r.of}` : '';
+// 色分け：✓が7割以上＝良い（1）、3割以下＝悪い（-1）
+const gkWvGood = r=>!r || !r.of ? 0 : r.n / r.of >= 0.7 ? 1 : r.n / r.of <= 0.3 ? -1 : 0;
+// くわしい表記用にまとめる（一覧・通知）。list：gkWave の結果（複数のZONE×Divの組み合わせ）。
+// 見出し（組み合わせごとの✓の数）と、ZONEの時間足ごと・Divの時間足ごとの項目に分け、同じ中身は1回だけにする
+function gkWvGroup(list, dir){
+  const heads = [], zones = [], divs = [];
+  for (const r of (list || [])){
+    if (!r) continue;
+    const zt = gkTFText(TF_SEC[r.ztf] / 60), dt = gkTFText(TF_SEC[r.dtf] / 60), tag = zt + '×' + dt;
+    if (!heads.some(h=>h.tag === tag && h.n === r.n && h.of === r.of)) heads.push({tag, n:r.n, of:r.of, good:gkWvGood(r)});
+    const ps = gkWvParts(r, dir), z = ps.filter(p=>p.g === 'zone'), w = ps.filter(p=>p.g === 'div');
+    const zk = zt + JSON.stringify(z), wk = dt + JSON.stringify(w);
+    if (z.length && !zones.some(x=>x.key === zk)) zones.push({key:zk, tf:zt, parts:z});
+    if (w.length && !divs.some(x=>x.key === wk)) divs.push({key:wk, tf:dt + (r.kind ? ' ' + r.kind : ''), parts:w});
+  }
+  return {heads, zones, divs};
+}
+// 通知の行：見出し1行＋ZONEの時間足ごと＋Divの時間足ごと。short＝見出しだけ
+function gkWvLines(list, dir, short){
+  const g = gkWvGroup(list, dir); if (!g.heads.length) return [];
+  const one = p=>p.t + (p.ok ? '✓' : '✕') + (p.sub ? `（${p.sub}）` : '');
+  const out = ['波の分析：' + g.heads.map(h=>`${h.tag} **✓${h.n}/${h.of}**`).join('／')];
+  if (short) return out;
+  for (const z of g.zones) out.push(`　ZONE ${z.tf}：` + z.parts.map(one).join('・'));
+  for (const w of g.divs) out.push(`　Div ${w.tf}：` + w.parts.map(one).join('・'));
+  return out;
+}
+// 波フィルター：✓の数が設定（wvMin）未満なら見送り。0＝使わない
+function gkWvMin(){ const n = Math.round(+gkSettings().wvMin || 0); return n > 0 ? Math.min(7, n) : 0; }
+function gkWvPass(r){ const m = gkWvMin(); return !m || !r || r.n >= m; }
 function gkPct(v){ return v == null ? '-' : (v >= 100 ? Math.round(v) : v.toFixed(1)) + '%'; }
 function gkMoney(v, cur){
   const jpy = !cur || cur === 'JPY', a = Math.abs(v), s = v < 0 ? '-' : v > 0 ? '+' : '';
@@ -3147,7 +3315,15 @@ function gkBuildSettings(box, onChange){
   lrr.append(crr, ' RR1:1チェック（SL幅と同じ幅の利益がフィボ0までに取れないときは見送る）'); rrr.appendChild(lrr);
   const nrr = document.createElement('p'); nrr.className = 'note'; nrr.style.margin = '4px 0 0';
   nrr.textContent = 'エントリー〜SLの幅（SL幅）と同じ幅だけ利益方向に進んだ価格が、ZONEの時間足のフィボ0のラインを超えるときは見送り（ポジションにせず、ブレイク通知は「見送り」）。TPはフィボ0のままです。待機中はマークでエントリーした場合の見込み。';
-  fsd.append(rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, nsd); wrap.appendChild(fsd);
+  // 波フィルター（ブレイク時の波の分析の✓の数）
+  const rwv = document.createElement('div'); rwv.className = 'gkrow';
+  const lwv = document.createElement('label'); lwv.className = 'chip'; lwv.textContent = '波フィルター：✓が ';
+  const iwv = document.createElement('input'); iwv.type = 'number'; iwv.min = 0; iwv.max = 7; iwv.step = 1; iwv.value = gkWvMin(); iwv.inputMode = 'numeric'; iwv.style.width = '56px';
+  iwv.onchange = ()=>{ const v = Math.round(parseFloat(iwv.value)); if (!(v >= 0 && v <= 7)){ iwv.value = gkWvMin(); return; } S.wvMin = v; gkSave(); onChange(); };
+  lwv.append(iwv, document.createTextNode(' 個以上のときだけエントリー（0＝使わない）')); rwv.appendChild(lwv);
+  const nwv = document.createElement('p'); nwv.className = 'note'; nwv.style.margin = '4px 0 0';
+  nwv.textContent = '波の分析：トリガー足の押し安値・戻り高値をブレイクした時点で、ZONEの時間足の A（フィボ1）→B（フィボ0）→C（Bのあと最初のZONE接触）と、ダイバージェンスの時間足の D（1点目の手前のSH/SL）→E（1点目）→F（EとGの間の高値/安値）→G（2点目）を比べ、逆行（買いなら下落）が弱いかを最大7項目で✓/✕にします（勢い＝値幅÷√本数。本数の違う波を公平に比べるため）。✓の数がこの数未満のブレイクは見送り（ポジションにせず、通知もしません）。待機中の表示はその時点の値で、ブレイクまでに変わります。';
+  fsd.append(rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, rwv, nwv, nsd); wrap.appendChild(fsd);
   // ロット計算（許容損失）
   const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
   const rl = document.createElement('div'); rl.className = 'gkrow';
@@ -3162,7 +3338,7 @@ function gkBuildSettings(box, onChange){
   const fy = document.createElement('fieldset'); fy.innerHTML = '<legend>Discord通知との連動</legend>';
   const yn = document.createElement('p'); yn.className = 'note'; yn.id = 'gkSyncState'; yn.style.margin = '0'; yn.style.userSelect = 'all';
   const yn2 = document.createElement('p'); yn2.className = 'note'; yn2.style.margin = '4px 0 0';
-  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONE・Divの時間足、ダイバージェンスの種類、エントリーのトリガー、SLの位置）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
+  yn2.textContent = '連動する設定：SH/SLの判定方式（期間・乗数）、ZONEの無効化、セットアップの条件（ZONE・Divの時間足、ダイバージェンスの種類、エントリーのトリガー、SLの位置、RR1:1チェック、波フィルター）、ロット計算の許容損失。VPSの config.json の settingsUid に上の連動用IDを入れると、通知がこの設定で判定します。';
   fy.append(yn, yn2); wrap.appendChild(fy);
   if (typeof GkSync !== 'undefined') GkSync.paint();
   const fd = document.createElement('fieldset'); fd.innerHTML = '<legend>表示</legend>';
@@ -3173,7 +3349,7 @@ function gkBuildSettings(box, onChange){
             chk(S,'divLines','ダイバージェンスライン（「現在足」の系統のみ。RSI14を表示中はRSIの段にも）'),
             chk(S,'mtfDivPts','他の時間足（5m〜1D）の暫定ダイバージェンスの2点目をチャートに表示'),
             chk(S,'dowSigns','ダウ転換サイン（チャートの時間足のみ。▲上昇転換 ▼下降転換）'),
-            chk(S,'setupMarks','セットアップのマーク（一覧の「セットアップ」と同じ条件。トリガー足（1mか5m。上の「セットアップの条件」で選択）のチャートで表示）'));
+            chk(S,'setupMarks','セットアップのマーク（一覧の「セットアップ」と同じ条件。トリガー足（1mか5m。上の「セットアップの条件」で選択）のチャートで表示。枠に波の分析の✓の数も表示）'));
   // 他の時間足の暫定ダイバージェンス：表示する時間足
   const r7 = document.createElement('div'); r7.className = 'gkrow';
   const l7 = document.createElement('span'); l7.className = 'note'; l7.textContent = '2点目を表示する時間足：';
@@ -3518,14 +3694,17 @@ const Scanner = {
     const hs = xs.map(([ztf, c])=>[ztf, one(c)]);
     return '<br>' + (hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'));
   },
-  // 売り枯れ／買い枯れの目安（強＝緑・中＝灰・弱＝赤）
-  exHtml(r, dir){
-    if (!r) return '<span class="note">–</span>';
-    const its = ['adj', 'abs', 'swp', 'rb'].filter(k=>r.items[k]).map(k=>`${GK_EX_NAMES[k]}${r.items[k].ok ? '✓' : '✕'}`).join(' ');
-    return `<span class="pb ${r.k === '強' ? 'pg' : r.k === '弱' ? 'pn' : ''}">${dir === 1 ? '売り枯れ' : '買い枯れ'} ${r.k} ${r.n}/${r.of}</span><span class="note">（${its}）${r.anom ? ' ⚠異常足' + r.anom + '本除外' : ''}</span>`;
+  // 波の分析（list：ZONE×Divの組み合わせごとの結果）。見出し＝✓の数、その下にZONEの時間足ごと・Divの時間足ごとの項目（✓＝緑、✕＝赤）
+  wvHtml(list, dir){
+    const g = gkWvGroup(list, dir); if (!g.heads.length) return '<span class="note">–</span>';
+    const m = gkWvMin(), one = p=>`<span class="${p.ok ? 'wv-ok' : 'wv-ng'}">${esc(p.t)}${p.ok ? '✓' : '✕'}</span>` + (p.sub ? `<span class="note">（${esc(p.sub)}）</span>` : '');
+    return g.heads.map(h=>`<span class="note">${esc(h.tag)}</span> <span class="pb ${h.good > 0 ? 'pg' : h.good < 0 ? 'pn' : ''}">✓${h.n}/${h.of}</span>` + (m && h.n < m ? ' <span class="rr-ng">見送り</span>' : '')).join('　') +
+      g.zones.map(z=>`<br><span class="note">ZONE ${esc(z.tf)}：</span>` + z.parts.map(one).join(' ')).join('') +
+      g.divs.map(w=>`<br><span class="note">Div ${esc(w.tf)}：</span>` + w.parts.map(one).join(' ')).join('');
   },
-  exOf(sym, x, upto){
-    return gkExhaust({dir:x.dir, lane:((this.results[sym.key] || {})[x.ztf] || {}).lane, d:x.d, dtf:x.dtf, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
+  wvOf(sym, x, upto){
+    const R = this.results[sym.key] || {};
+    return gkWave({dir:x.dir, ztf:x.ztf, lane:(R[x.ztf] || {}).lane, dtf:x.dtf, dlane:(R[x.dtf] || {}).lane, d:x.d, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
   },
   pbOf(sym, x, ztf, entry, upto){
     return gkPriceBand({dir:x.dir, lane:((this.results[sym.key] || {})[ztf] || {}).lane, ext:x.ext, entry, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
@@ -3562,7 +3741,7 @@ const Scanner = {
     if (!open){ $('scanSetup').innerHTML = html; return; }
     if (!rows.length){ $('scanSetup').innerHTML = html + '<div class="st-empty">該当なし</div>'; return; }
     const risk = +gkSettings().riskAmt || 0;
-    html += `<table><thead><tr><th>銘柄・方向</th><th>${gkTrigText()}マーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>RCI(${GK_RCI_N})</th><th>枯れの目安</th><th>価格帯の目安</th><th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>${gkTrigText()}マーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>RCI(${GK_RCI_N})</th><th>波の分析</th><th>価格帯の目安</th><th>根拠</th></tr></thead><tbody>`;
     rows.sort((a, b)=>(!!a.x.brokeT - !!b.x.brokeT) || a.sym.order - b.sym.order);
     for (const r of rows){
       const x = r.x, sym = r.sym, dg = sym.digits, sell = x.dir === -1;
@@ -3581,8 +3760,8 @@ const Scanner = {
       // 根拠のダイバージェンスの時間足のRCI（今。ブレイク済みはブレイクした時点）
       const dv = [...new Set(list0(r).map(y=>y.dtf))].map(dtf=>({dtf}));
       const rci = this.rciHtml(gkRciList(dv, tf=>(this.data[sym.key] || {})[tf], GK_RCI_N, x.brokeT || null));
-      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="${gkTrigText()}マーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td data-l="RCI(${GK_RCI_N})">${rci}</td><td data-l="枯れの目安">${x.status !== 'OK' ? '–' : (()=>{ const m = new Map(); for (const y of list0(r)) if (y.status === 'OK' && !m.has(y.ztf)) m.set(y.ztf, [y.ztf, this.exHtml(this.exOf(sym, y, y.brokeT || null), y.dir)]);   // ZONEの時間足ごと。同じ内容なら1つに
-        const hs = [...m.values()]; return !hs.length ? '–' : hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'); })()}</td><td data-l="価格帯の目安">${x.status !== 'OK' ? '–' : (()=>{ const hs = r.ztfs.map(ztf=>[ztf, this.pbHtml(this.pbOf(sym, x, ztf, x.mark, x.brokeT || null), dg)]);   // 時間足で同じ内容なら1つにまとめる
+      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="${gkTrigText()}マーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td data-l="RCI(${GK_RCI_N})">${rci}</td><td data-l="波の分析">${x.status !== 'OK' ? '–' : (()=>{ const m = new Map(); for (const y of list0(r)) if (y.status === 'OK' && !m.has(y.ztf + ':' + y.dtf)) m.set(y.ztf + ':' + y.dtf, this.wvOf(sym, y, y.brokeT || null));   // ZONE×Divの組み合わせごと
+        return this.wvHtml([...m.values()], x.dir); })()}</td><td data-l="価格帯の目安">${x.status !== 'OK' ? '–' : (()=>{ const hs = r.ztfs.map(ztf=>[ztf, this.pbHtml(this.pbOf(sym, x, ztf, x.mark, x.brokeT || null), dg)]);   // 時間足で同じ内容なら1つにまとめる
         return hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'); })()}</td><td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
     }
     $('scanSetup').innerHTML = html + '</tbody></table>';
@@ -3615,6 +3794,7 @@ const Scanner = {
     const pk = gkSlPick(f.sl, p.ext);   // SLの位置（2点目／フィボ1）
     Object.assign(p, {state:'open', brokeT, brokeBy:by || 'close', entry: i >= 0 ? gkBreakPrice(m1[i], by) : p.mark, sl:gkSpAdj(pk.raw, p.dir, spx), tp:gkSpAdj(f.tp, p.dir, spx), slRaw:pk.raw, slBy:pk.by, fsl:f.sl, ftp:f.tp, spx, sp, rci:gkRciList(p.divs, tf=>d[tf], GK_RCI_N, brokeT), rciN:GK_RCI_N, chk: by === 'open' ? brokeT - 1 : brokeT, openedAt:Date.now(), trig:gkSetupTrig(), tsec:TF_SEC[gkSetupTrig()]});
     { const r = gkPriceBand({dir:p.dir, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, ext:p.ext, entry:p.entry, upto:brokeT, barsOf:tf=>d[tf]});   // ブレイクした時点の価格帯の目安
+      p.wv = p.dz ? gkWvSlim(gkWave({dir:p.dir, ztf:p.ztf, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, dtf:p.dz.dtf, dlane:((this.results[sym.key] || {})[p.dz.dtf] || {}).lane, d:p.dz, upto:brokeT, barsOf:tf=>d[tf]})) : null;   // ブレイクした時点の波の分析
       const ex = p.dz ? gkExhaust({dir:p.dir, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, d:p.dz, dtf:p.dz.dtf, upto:brokeT, barsOf:tf=>d[tf]}) : null;   // ブレイクした時点の売り枯れ／買い枯れの目安
       p.ex = ex ? {k:ex.k, n:ex.n, of:ex.of, anom:ex.anom, items:Object.fromEntries(Object.entries(ex.items).map(([k, v])=>[k, {ok:v.ok}]))} : null;
       p.pb = r ? {rej:r.rej ? {k:r.rej.k, n:r.rej.n, d:r.rej.d} : null, path:r.path ? {k:r.path.k, price:r.path.price != null ? r.path.price : null} : null} : null; }
@@ -3624,6 +3804,7 @@ const Scanner = {
     const rr = gkRrCheck(p.dir, p.entry, p.sl, f.tp);
     if (rr) p.rr = {ok:rr.ok, d:rr.d, room:rr.room};
     if (gkRrOn() && rr && !rr.ok){ p.state = 'skipped'; return; }
+    if (!gkWvPass(p.wv)){ p.state = 'skipped'; p.skipBy = 'wave'; return; }   // 波フィルター：✓が足りないブレイクは見送り
     gkSposCheck(p, m1);
   },
   sposCheck(p, m1){ return gkSposCheck(p, m1); },
@@ -3695,7 +3876,7 @@ const Scanner = {
       }
     }
     const anyLot = risk > 0 || rows.some(r=>r.lot);
-    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>RCI（ブレイク時）</th><th>枯れの目安（ブレイク時）</th><th>価格帯の目安（ブレイク時）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>RCI（ブレイク時）</th><th>波の分析（ブレイク時）</th><th>価格帯の目安（ブレイク時）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
     for (const r of rows){
       const p = r.p, sym = r.sym, dg = sym.digits, buy = p.dir === 1, done = p.state === 'closed';
@@ -3712,7 +3893,7 @@ const Scanner = {
         `<td data-l="スプレッド">${(()=>{ const now = p.sp == null, sp = now ? this.spread[sym.key] : p.sp, sr = gkSpreadRatio(dg, sp, p.entry, p.sl, p.tp); return !sr ? '–' : `${this.pipAbs(sym, sr.sp)}<span class="note">（SL幅の${gkPct(sr.slPct)}・TP幅の${gkPct(sr.tpPct)}${now ? '・今の値' : '・エントリー時'}）</span>`; })()}</td>` +
         (anyLot ? `<td data-l="ロット">${this.posLotHtml(r.lot)}</td>` : '') +
         `<td data-l="RCI（ブレイク時）">${p.rci ? this.rciHtml(p.rci) : '<span class="note">記録なし</span>'}</td>` +
-        `<td data-l="枯れの目安（ブレイク時）">${p.ex !== undefined ? this.exHtml(p.ex, p.dir) : '<span class="note">記録なし</span>'}</td>` +
+        `<td data-l="波の分析（ブレイク時）">${p.wv !== undefined ? this.wvHtml([p.wv], p.dir) : '<span class="note">記録なし</span>'}</td>` +
         `<td data-l="価格帯の目安（ブレイク時）">${p.pb !== undefined ? this.pbHtml(p.pb, dg) : '<span class="note">記録なし</span>'}</td>` +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
         `<td data-l="損益"><b class="${v != null && v >= 0 ? 'pl-p' : 'pl-m'}">${plt}</b>${(()=>{ const m = r.lot && r.lot.lots > 0 ? this.plMoney(sym, p.dir, p.entry, r.price, r.lot.lots, this.posSpread(sym, p)) : null; return m == null ? '' : `<span class="note">（${gkMoney(m, G.currency)}）</span>`; })()}${r.pl && r.pl.sp == null ? '<span class="note">（スプレッド不明）</span>' : ''}</td>` +
@@ -3909,7 +4090,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode', 'rrCheck'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode', 'rrCheck', 'wvMin'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
