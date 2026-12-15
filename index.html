@@ -2664,15 +2664,13 @@ const gkRciMark = d => d > 0 ? '▲' : d < 0 ? '▼' : '→（変動なし）';
 function gkRciList(divs, barsOf, n, upto){
   return [...new Set((divs || []).map(g=>g.dtf))].sort((x, y)=>TF_SEC[x] - TF_SEC[y]).map(tf=>Object.assign({tf}, gkRciAt(barsOf(tf), n, upto) || {v:null}));
 }
-/* ---------- 価格帯の目安（「価格帯別 滞在率・通過率」の考え方を2項目に絞ったもの） ----------
+/* ---------- 価格帯の目安（「価格帯別 滞在率・通過率」の考え方から「TPまで」だけを使う） ----------
  * 下位足1本ごとに、始値か終値がある価格帯を「滞在」と数える（ヒゲや実体が通り過ぎただけは滞在にしない）。
- * ① 2点目の反応：ZONEに触れてから今（ブレイク時はブレイクの足）まで、2点目の端の帯（2点目から内側へ下位足1本の平均の値幅）に
- *    触れた下位足のうち、終値がその帯にあった割合。35%以下＝拒否（触れても押し戻されている）、60%以上＝受け入れ（その価格で終わる足が多い）
- *    2点目はZONEの中にあるので、これがそのままZONEの効き具合の目安にもなる
- * ② TPまで：フィボを引き始めた足から今まで、フィボ0〜1を20分割して帯ごとの滞在を数え、エントリー〜TPの間に
+ * TPまで：フィボを引き始めた足から今（ブレイク時はブレイクの足）まで、フィボ0〜1を20分割して帯ごとの滞在を数え、エントリー〜TPの間に
  *    平均の3倍以上の帯があれば「厚い帯あり」（そこで止まりやすい）、なければ「空き」。ZONEの中の帯は除く（ZONE自体のもみ合いを数えないため）
- * 下位足：期間をまかなえる一番細かい足（1m → 5m → 15m）。どれも足りないときは一番さかのぼれる足で、期間の一部だけで数える */
-const GK_PB_BINS = 20, GK_PB_REJ = 0.35, GK_PB_ACC = 0.6, GK_PB_THICK = 3, GK_PB_MIN = 3;
+ * 下位足：期間をまかなえる一番細かい足（1m → 5m → 15m）。どれも足りないときは一番さかのぼれる足で、期間の一部だけで数える
+ * ※「2点目の反応（拒否／中立／受け入れ）」は波の分析と重なるのでやめた（昔の記録の rej は表示しない） */
+const GK_PB_BINS = 20, GK_PB_THICK = 3;
 function gkPbPick(barsOf, from){
   let best = null;
   for (const tf of ['M1', 'M5', 'M15']){
@@ -2682,26 +2680,14 @@ function gkPbPick(barsOf, from){
   }
   return best;
 }
-// o：{dir, lane（ZONEの時間足）, ext（2点目）, entry（マークかエントリー）, upto（この時刻までの足。null＝今）, barsOf(tf)}
+// o：{dir, lane（ZONEの時間足）, entry（マークかエントリー）, upto（この時刻までの足。null＝今）, barsOf(tf)}
 function gkPriceBand(o){
   const L = o.lane; if (!L || !L.ready) return null;
   const v = L.st, dir = o.dir, f = gkSposFibo(L, dir); if (!f) return null;
   const lo = Math.min(f.tp, f.sl), hi = Math.max(f.tp, f.sl), w = (hi - lo) / GK_PB_BINS; if (!(w > 0)) return null;
   const fb = L.bar(dir === 1 ? v.fiboosiindex : v.fibomodosiindex), fibT = fb ? fb.t : null;
-  const end = o.upto || Infinity, inB = (x, b, t)=>x >= b - 1e-9 && x <= t + 1e-9, out = {};
-  // ① 2点目の反応
-  if (o.ext != null && L.touchT != null){
-    const pk = gkPbPick(o.barsOf, L.touchT);
-    if (pk){
-      // 帯の幅：その期間の下位足1本の平均の値幅（2点目から内側へ足1本分）
-      const pb = pk.bars.filter(b=>b.t >= L.touchT && b.t <= end), aw = pb.length ? pb.reduce((m, b)=>m + (b.h - b.l), 0) / pb.length : 0;
-      const bw = aw > 0 ? aw : w, bot = dir === -1 ? o.ext - bw : o.ext, top = dir === -1 ? o.ext : o.ext + bw;
-      let n = 0, d = 0;
-      for (const b of pk.bars){ if (b.t < L.touchT || b.t > end) continue; if (b.l <= top + 1e-9 && b.h >= bot - 1e-9){ n++; if (inB(b.c, bot, top)) d++; } }
-      out.rej = n < GK_PB_MIN ? {k:null, n, d, tf:pk.tf} : {k: d / n <= GK_PB_REJ ? '拒否' : d / n >= GK_PB_ACC ? '受け入れ' : '中立', n, d, tf:pk.tf, partial:pk.partial};
-    }
-  }
-  // ② TPまで
+  const end = o.upto || Infinity, out = {};
+  // TPまで
   if (fibT != null && o.entry != null){
     const pk = gkPbPick(o.barsOf, fibT);
     if (pk){
@@ -2719,13 +2705,12 @@ function gkPriceBand(o){
       if (mi >= 0 && avg > 0) out.path = mx >= GK_PB_THICK * avg ? {k:'厚い帯あり', price:lo + w * (mi + 0.5), x:mx / avg, tf:pk.tf, partial:pk.partial} : {k:'空き', x:mx / avg, tf:pk.tf, partial:pk.partial};
     }
   }
-  return out.rej || out.path ? out : null;
+  return out.path ? out : null;
 }
 // 文字（通知・一覧）。good：良い向きなら1、悪い向きなら-1
 function gkPbParts(r, dg){
   if (!r) return [];
   const out = [];
-  if (r.rej) out.push(r.rej.k ? {t:`2点目 ${r.rej.k}`, sub:`帯で終えた足 ${r.rej.d}/${r.rej.n}本`, good: r.rej.k === '拒否' ? 1 : r.rej.k === '受け入れ' ? -1 : 0} : {t:'2点目 判定不可', sub:`帯に触れた足 ${r.rej.n}本`, good:0});
   if (r.path) out.push(r.path.k === '空き' ? {t:'TPまで 空き🔵', sub:'', good:1} : {t:'TPまで 厚い帯あり❌', sub:`${(+r.path.price).toFixed(dg)}付近`, good:-1});
   return out;
 }
@@ -2953,11 +2938,13 @@ function gkWvGroup(list, dir){
   }
   return {heads, zones, divs};
 }
+// ✓の数を★、残りを☆で表す（例：5/7 → ★★★★★☆☆）。通知用
+const gkWvStars = (n, of)=>'★'.repeat(Math.max(0, Math.min(n, of))) + '☆'.repeat(Math.max(0, of - n));
 // 通知の行：見出し1行＋ZONEの時間足ごと＋Divの時間足ごと。short＝見出しだけ
 function gkWvLines(list, dir, short){
   const g = gkWvGroup(list, dir); if (!g.heads.length) return [];
   const one = p=>p.t + (p.ok ? '✓' : '✕') + (p.sub ? `（${p.sub}）` : '');
-  const out = ['波の分析：' + g.heads.map(h=>`${h.tag} **✓${h.n}/${h.of}**`).join('／')];
+  const out = ['波：' + g.heads.map(h=>`${h.tag} ${gkWvStars(h.n, h.of)}`).join('／')];
   if (short) return out;
   for (const z of g.zones) out.push(`　ZONE ${z.tf}：` + z.parts.map(one).join('・'));
   for (const w of g.divs) out.push(`　Div ${w.tf}：` + w.parts.map(one).join('・'));
@@ -3676,23 +3663,24 @@ const Scanner = {
     }
     return `<td ${attrs}>${arrow}<span class="dist">${r.dir === 0 ? '' : txt}</span>${mark}${dv}</td>`;
   },
-  // 価格帯の目安（2点目の反応・TPまで）。◎＝良い向き（緑）、✕＝悪い向き（赤）
+  // 価格帯の目安（TPまで）。良い向き＝緑、悪い向き＝赤
   pbHtml(r, dg){
     const ps = gkPbParts(r, dg); if (!ps.length) return '<span class="note">–</span>';
     return ps.map(p=>`<span class="pb ${p.good > 0 ? 'pg' : p.good < 0 ? 'pn' : ''}">${esc(p.t)}</span>` + (p.sub ? `<span class="note">（${esc(p.sub)}）</span>` : '')).join('<br>');
   },
-  // RR1:1チェック（マークでエントリーした場合の見込み）。ZONEの時間足ごと、同じ結果なら1つにまとめる
+  // RR1:1チェック（マークでエントリーした場合の見込み）。見送り見込みの時間足だけ出す（OKは出さない）
   rrHtml(sym, r, x){
     if (!gkRrOn()) return '';
     const spx = gkSpPx(this.spread[sym.key], sym.digits);
     const xs = r.ztfs.map(ztf=>{
       const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir); if (!f) return null;
       const c = gkRrCheck(x.dir, x.mark, gkSpAdj(gkSlPick(f.sl, x.ext).raw, x.dir, spx), f.tp); return c ? [ztf, c] : null;
-    }).filter(Boolean);
+    }).filter(Boolean), all = xs.length;
+    xs.splice(0, xs.length, ...xs.filter(([, c])=>!c.ok));
     if (!xs.length) return '';
-    const one = c=>c.ok ? '<span class="rr-ok">RR1:1 OK</span>' : `<span class="rr-ng">RR1:1 見送り</span><span class="note">（SL幅 ${this.pipAbs(sym, c.d)}・フィボ0まで ${c.room > 0 ? this.pipAbs(sym, c.room) : 'なし'}）</span>`;
+    const one = c=>`<span class="rr-ng">RR1:1 見送り</span><span class="note">（SL幅 ${this.pipAbs(sym, c.d)}・フィボ0まで ${c.room > 0 ? this.pipAbs(sym, c.room) : 'なし'}）</span>`;
     const hs = xs.map(([ztf, c])=>[ztf, one(c)]);
-    return '<br>' + (hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'));
+    return '<br>' + (hs.length === all && hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'));
   },
   // 波の分析（list：ZONE×Divの組み合わせごとの結果）。見出し＝✓の数、その下にZONEの時間足ごと・Divの時間足ごとの項目（✓＝緑、✕＝赤）
   wvHtml(list, dir){
@@ -3707,13 +3695,13 @@ const Scanner = {
     return gkWave({dir:x.dir, ztf:x.ztf, lane:(R[x.ztf] || {}).lane, dtf:x.dtf, dlane:(R[x.dtf] || {}).lane, d:x.d, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
   },
   pbOf(sym, x, ztf, entry, upto){
-    return gkPriceBand({dir:x.dir, lane:((this.results[sym.key] || {})[ztf] || {}).lane, ext:x.ext, entry, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
+    return gkPriceBand({dir:x.dir, lane:((this.results[sym.key] || {})[ztf] || {}).lane, entry, upto, barsOf:tf=>(this.data[sym.key] || {})[tf]});
   },
   // RCIの向き（[{tf, v, pv, d}]）の表示。▲上昇・▼下降・→変動なし（1本前の足と比べて）
   rciHtml(list){
     if (!list || !list.length) return '–';
     return list.map(r=>`${gkTFText(TF_SEC[r.tf] / 60)} ` + (r.v == null ? '<span class="note">–</span>' :
-      `<b class="rci ${r.d > 0 ? 'ru' : r.d < 0 ? 'rd' : ''}">${Math.round(r.v)}${r.d > 0 ? '▲' : r.d < 0 ? '▼' : '→'}</b><span class="note">（1本前 ${Math.round(r.pv)}）</span>`)).join('<br>');
+      `<b class="rci ${r.d > 0 ? 'ru' : r.d < 0 ? 'rd' : ''}">${Math.round(r.v)}${r.d > 0 ? '▲' : r.d < 0 ? '▼' : '→'}</b>`)).join('<br>');
   },
   // セットアップの表（同じ銘柄・同じマークは1行にまとめる）
   renderSetups(){
@@ -3756,7 +3744,7 @@ const Scanner = {
       }
       // ロット：エントリー＝1mマーク、SL＝SLの位置の設定（2点目／フィボ1。今のスプレッドを加味）。ZONEの時間足ごと
       let lot = '';
-      if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir), sp = this.spread[sym.key]; const l = f && gkLotSize(sym.spec, x.mark, gkSpAdj(gkSlPick(f.sl, x.ext).raw, x.dir, gkSpPx(sp, dg)), sp, risk); return `${gkTFText(TF_SEC[ztf] / 60)} ` + (!sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)); }).join('<br>')}</td>`;
+      if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : (hs=>hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, t])=>gkTFText(TF_SEC[ztf] / 60) + ' ' + t).join('<br>'))(r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir), sp = this.spread[sym.key]; const l = f && gkLotSize(sym.spec, x.mark, gkSpAdj(gkSlPick(f.sl, x.ext).raw, x.dir, gkSpPx(sp, dg)), sp, risk); return [ztf, !sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)]; }))}</td>`;
       // 根拠のダイバージェンスの時間足のRCI（今。ブレイク済みはブレイクした時点）
       const dv = [...new Set(list0(r).map(y=>y.dtf))].map(dtf=>({dtf}));
       const rci = this.rciHtml(gkRciList(dv, tf=>(this.data[sym.key] || {})[tf], GK_RCI_N, x.brokeT || null));
@@ -3793,11 +3781,11 @@ const Scanner = {
     const sp = this.spread[sym.key] != null ? this.spread[sym.key] : null, spx = gkSpPx(sp, sym.digits);
     const pk = gkSlPick(f.sl, p.ext);   // SLの位置（2点目／フィボ1）
     Object.assign(p, {state:'open', brokeT, brokeBy:by || 'close', entry: i >= 0 ? gkBreakPrice(m1[i], by) : p.mark, sl:gkSpAdj(pk.raw, p.dir, spx), tp:gkSpAdj(f.tp, p.dir, spx), slRaw:pk.raw, slBy:pk.by, fsl:f.sl, ftp:f.tp, spx, sp, rci:gkRciList(p.divs, tf=>d[tf], GK_RCI_N, brokeT), rciN:GK_RCI_N, chk: by === 'open' ? brokeT - 1 : brokeT, openedAt:Date.now(), trig:gkSetupTrig(), tsec:TF_SEC[gkSetupTrig()]});
-    { const r = gkPriceBand({dir:p.dir, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, ext:p.ext, entry:p.entry, upto:brokeT, barsOf:tf=>d[tf]});   // ブレイクした時点の価格帯の目安
+    { const r = gkPriceBand({dir:p.dir, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, entry:p.entry, upto:brokeT, barsOf:tf=>d[tf]});   // ブレイクした時点の価格帯の目安（TPまで）
       p.wv = p.dz ? gkWvSlim(gkWave({dir:p.dir, ztf:p.ztf, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, dtf:p.dz.dtf, dlane:((this.results[sym.key] || {})[p.dz.dtf] || {}).lane, d:p.dz, upto:brokeT, barsOf:tf=>d[tf]})) : null;   // ブレイクした時点の波の分析
       const ex = p.dz ? gkExhaust({dir:p.dir, lane:((this.results[sym.key] || {})[p.ztf] || {}).lane, d:p.dz, dtf:p.dz.dtf, upto:brokeT, barsOf:tf=>d[tf]}) : null;   // ブレイクした時点の売り枯れ／買い枯れの目安
       p.ex = ex ? {k:ex.k, n:ex.n, of:ex.of, anom:ex.anom, items:Object.fromEntries(Object.entries(ex.items).map(([k, v])=>[k, {ok:v.ok}]))} : null;
-      p.pb = r ? {rej:r.rej ? {k:r.rej.k, n:r.rej.n, d:r.rej.d} : null, path:r.path ? {k:r.path.k, price:r.path.price != null ? r.path.price : null} : null} : null; }
+      p.pb = r ? {path:r.path ? {k:r.path.k, price:r.path.price != null ? r.path.price : null} : null} : null; }
     const l = gkLotSize(sym.spec, p.entry, p.sl, this.spread[sym.key], +gkSettings().riskAmt || 0);   // ブレイク時点の許容損失・スプレッドで
     if (l){ if (l.under) p.lotUnder = true; else { p.lots = +l.lots.toFixed(l.dec); p.lotLoss = l.loss; } }
     // RR1:1チェック：RR1:1の価格がフィボ0のラインを超えるなら見送り（一覧に出さず、SL/TPも追わない）
@@ -3888,9 +3876,9 @@ const Scanner = {
       html += `<tr class="${done ? 'done' : ''}" data-sym="${esc(sym.key)}" data-tf="M1"><th>${esc(sym.name)}　<span class="${buy ? 'up' : 'dn'}">${buy ? '買い' : '売り'}</span></th>` +
         `<td data-l="ZONE">${gkTFText(TF_SEC[p.ztf] / 60)}</td>` +
         `<td data-l="エントリー">${(+p.entry).toFixed(dg)}<span class="note">（${fmtJst(p.brokeT)}の${gkTrigText(p.trig || 'M1')}足の${p.brokeBy === 'open' ? '始値' : '終値'}で${buy ? '上' : '下'}抜け・マーク ${(+p.mark).toFixed(dg)}）</span></td>` +
-        `<td data-l="SL">${(+p.sl).toFixed(dg)}${p.fsl != null ? `<span class="note">（${gkSlByText(p.slBy)} ${(+(p.slRaw != null ? p.slRaw : p.fsl)).toFixed(dg)}${buy ? '−' : '＋'}スプレッド）</span>` : ''}${dist(p.sl)}</td>` +
-        `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${p.ftp != null ? `<span class="note">（フィボ ${(+p.ftp).toFixed(dg)}${buy ? '−' : '＋'}スプレッド）</span>` : ''}${dist(p.tp)}</td>` +
-        `<td data-l="スプレッド">${(()=>{ const now = p.sp == null, sp = now ? this.spread[sym.key] : p.sp, sr = gkSpreadRatio(dg, sp, p.entry, p.sl, p.tp); return !sr ? '–' : `${this.pipAbs(sym, sr.sp)}<span class="note">（SL幅の${gkPct(sr.slPct)}・TP幅の${gkPct(sr.tpPct)}${now ? '・今の値' : '・エントリー時'}）</span>`; })()}</td>` +
+        `<td data-l="SL">${(+p.sl).toFixed(dg)}${dist(p.sl)}</td>` +
+        `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
+        `<td data-l="スプレッド">${(()=>{ const now = p.sp == null, sp = now ? this.spread[sym.key] : p.sp, sr = gkSpreadRatio(dg, sp, p.entry, p.sl, p.tp); return !sr ? '–' : `${this.pipAbs(sym, sr.sp)}<span class="note">（SL幅の${gkPct(sr.slPct)}${now ? '・今の値' : ''}）</span>`; })()}</td>` +
         (anyLot ? `<td data-l="ロット">${this.posLotHtml(r.lot)}</td>` : '') +
         `<td data-l="RCI（ブレイク時）">${p.rci ? this.rciHtml(p.rci) : '<span class="note">記録なし</span>'}</td>` +
         `<td data-l="波の分析（ブレイク時）">${p.wv !== undefined ? this.wvHtml([p.wv], p.dir) : '<span class="note">記録なし</span>'}</td>` +
@@ -3905,11 +3893,11 @@ const Scanner = {
     if (!l) return '–';
     if (l.na) return '<span class="note">計算不可（EA 1.40以降が必要）</span>';
     if (l.under) return '<span class="pl-m">最小ロットでも許容損失超え</span>' + (l.minLoss ? `<span class="note">（最小${l.vmin}で約${gkMoney(-l.minLoss, G.currency).slice(1)}）</span>` : '');
-    return `<b>${l.lots}</b>` + (l.loss ? `<span class="note">（SL到達で約${gkMoney(-l.loss, G.currency).slice(1)}${l.now ? '・今の許容損失とスプレッドで計算' : ''}）</span>` : '');
+    return `<b>${l.lots}</b>` + (l.now ? '<span class="note">（今の許容損失とスプレッドで計算）</span>' : '');
   },
   lotHtml(l){
     if (l.under) return `<span class="pl-m">最小${l.vmin}でも約${gkMoney(-l.minLoss, G.currency).slice(1)}の損失</span>`;
-    return `<b>${l.lots.toFixed(l.dec)}</b><span class="note">（SL到達で約${gkMoney(-l.loss, G.currency).slice(1)}${l.capped ? '・最大ロット' : ''}）</span>`;
+    return `<b>${l.lots.toFixed(l.dec)}</b>` + (l.capped ? '<span class="note">（最大ロット）</span>' : '');
   },
   // 金額の損益（ロットがあるとき）：価格差×向き−スプレッドを、ティック価値で口座通貨に
   plMoney(sym, side, entry, price, lots, spd){
