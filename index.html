@@ -3686,7 +3686,7 @@ const Scanner = {
   wvHtml(list, dir){
     const g = gkWvGroup(list, dir); if (!g.heads.length) return '<span class="note">–</span>';
     const m = gkWvMin(), one = p=>`<span class="${p.ok ? 'wv-ok' : 'wv-ng'}">${esc(p.t)}${p.ok ? '✓' : '✕'}</span>` + (p.sub ? `<span class="note">（${esc(p.sub)}）</span>` : '');
-    return g.heads.map(h=>`<span class="note">${esc(h.tag)}</span> <span class="pb ${h.good > 0 ? 'pg' : h.good < 0 ? 'pn' : ''}">✓${h.n}/${h.of}</span>` + (m && h.n < m ? ' <span class="rr-ng">見送り</span>' : '')).join('　') +
+    return g.heads.map(h=>`<span style="white-space:nowrap"><span class="note">${esc(h.tag)}</span> <span class="pb ${h.good > 0 ? 'pg' : h.good < 0 ? 'pn' : ''}">${gkWvStars(h.n, h.of)}</span>` + (m && h.n < m ? ' <span class="rr-ng">見送り</span>' : '') + '</span>').join('　 ') +
       g.zones.map(z=>`<br><span class="note">ZONE ${esc(z.tf)}：</span>` + z.parts.map(one).join(' ')).join('') +
       g.divs.map(w=>`<br><span class="note">Div ${esc(w.tf)}：</span>` + w.parts.map(one).join(' ')).join('');
   },
@@ -3729,7 +3729,7 @@ const Scanner = {
     if (!open){ $('scanSetup').innerHTML = html; return; }
     if (!rows.length){ $('scanSetup').innerHTML = html + '<div class="st-empty">該当なし</div>'; return; }
     const risk = +gkSettings().riskAmt || 0;
-    html += `<table><thead><tr><th>銘柄・方向</th><th>${gkTrigText()}マーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>RCI(${GK_RCI_N})</th><th>波の分析</th><th>価格帯の目安</th><th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>${gkTrigText()}マーク</th><th>状態</th><th>現在値まで</th>${risk ? '<th>ロット（許容損失 ' + gkMoney(risk, G.currency).slice(1) + '）</th>' : ''}<th>波の分析</th><th>価格帯の目安</th><th>根拠</th></tr></thead><tbody>`;
     rows.sort((a, b)=>(!!a.x.brokeT - !!b.x.brokeT) || a.sym.order - b.sym.order);
     for (const r of rows){
       const x = r.x, sym = r.sym, dg = sym.digits, sell = x.dir === -1;
@@ -3745,10 +3745,7 @@ const Scanner = {
       // ロット：エントリー＝1mマーク、SL＝SLの位置の設定（2点目／フィボ1。今のスプレッドを加味）。ZONEの時間足ごと
       let lot = '';
       if (risk) lot = `<td data-l="ロット">${x.status !== 'OK' ? '–' : (hs=>hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, t])=>gkTFText(TF_SEC[ztf] / 60) + ' ' + t).join('<br>'))(r.ztfs.map(ztf=>{ const f = gkSposFibo(((this.results[sym.key] || {})[ztf] || {}).lane, x.dir), sp = this.spread[sym.key]; const l = f && gkLotSize(sym.spec, x.mark, gkSpAdj(gkSlPick(f.sl, x.ext).raw, x.dir, gkSpPx(sp, dg)), sp, risk); return [ztf, !sym.spec ? '<span class="note">計算不可（EA 1.40以降が必要）</span>' : !l ? '–' : this.lotHtml(l)]; }))}</td>`;
-      // 根拠のダイバージェンスの時間足のRCI（今。ブレイク済みはブレイクした時点）
-      const dv = [...new Set(list0(r).map(y=>y.dtf))].map(dtf=>({dtf}));
-      const rci = this.rciHtml(gkRciList(dv, tf=>(this.data[sym.key] || {})[tf], GK_RCI_N, x.brokeT || null));
-      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="${gkTrigText()}マーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td data-l="RCI(${GK_RCI_N})">${rci}</td><td data-l="波の分析">${x.status !== 'OK' ? '–' : (()=>{ const m = new Map(); for (const y of list0(r)) if (y.status === 'OK' && !m.has(y.ztf + ':' + y.dtf)) m.set(y.ztf + ':' + y.dtf, this.wvOf(sym, y, y.brokeT || null));   // ZONE×Divの組み合わせごと
+      html += `<tr data-sym="${esc(sym.key)}"><th>${esc(sym.name)}　<span class="${sell ? 'dn' : 'up'}">${sell ? '売り' : '買い'}</span></th><td data-l="${gkTrigText()}マーク">${mark}</td><td data-l="状態">${state}</td><td data-l="現在値まで">${dist}</td>${lot}<td data-l="波の分析">${x.status !== 'OK' ? '–' : (()=>{ const m = new Map(); for (const y of list0(r)) if (y.status === 'OK' && !m.has(y.ztf + ':' + y.dtf)) m.set(y.ztf + ':' + y.dtf, this.wvOf(sym, y, y.brokeT || null));   // ZONE×Divの組み合わせごと
         return this.wvHtml([...m.values()], x.dir); })()}</td><td data-l="価格帯の目安">${x.status !== 'OK' ? '–' : (()=>{ const hs = r.ztfs.map(ztf=>[ztf, this.pbHtml(this.pbOf(sym, x, ztf, x.mark, x.brokeT || null), dg)]);   // 時間足で同じ内容なら1つにまとめる
         return hs.every(h=>h[1] === hs[0][1]) ? hs[0][1] : hs.map(([ztf, h])=>gkTFText(TF_SEC[ztf] / 60) + '：' + h).join('<br>'); })()}</td><td class="st-why">${r.reasons.map(esc).join('<br>')}</td></tr>`;
     }
@@ -3864,7 +3861,7 @@ const Scanner = {
       }
     }
     const anyLot = risk > 0 || rows.some(r=>r.lot);
-    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>RCI（ブレイク時）</th><th>波の分析（ブレイク時）</th><th>価格帯の目安（ブレイク時）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
+    html += `<table><thead><tr><th>銘柄・方向</th><th>ZONE</th><th>エントリー</th><th>SL</th><th>TP（フィボ0）</th><th>スプレッド</th>${anyLot ? '<th>ロット</th>' : ''}<th>波の分析（ブレイク時）</th><th>価格帯の目安（ブレイク時）</th><th>現在値</th><th>損益</th><th>状態</th><th>根拠</th></tr></thead><tbody>`;
     const fx = sym=>sym.digits === 3 || sym.digits === 5;
     for (const r of rows){
       const p = r.p, sym = r.sym, dg = sym.digits, buy = p.dir === 1, done = p.state === 'closed';
@@ -3880,7 +3877,6 @@ const Scanner = {
         `<td data-l="TP（フィボ0）">${(+p.tp).toFixed(dg)}${dist(p.tp)}</td>` +
         `<td data-l="スプレッド">${(()=>{ const now = p.sp == null, sp = now ? this.spread[sym.key] : p.sp, sr = gkSpreadRatio(dg, sp, p.entry, p.sl, p.tp); return !sr ? '–' : `${this.pipAbs(sym, sr.sp)}<span class="note">（SL幅の${gkPct(sr.slPct)}${now ? '・今の値' : ''}）</span>`; })()}</td>` +
         (anyLot ? `<td data-l="ロット">${this.posLotHtml(r.lot)}</td>` : '') +
-        `<td data-l="RCI（ブレイク時）">${p.rci ? this.rciHtml(p.rci) : '<span class="note">記録なし</span>'}</td>` +
         `<td data-l="波の分析（ブレイク時）">${p.wv !== undefined ? this.wvHtml([p.wv], p.dir) : '<span class="note">記録なし</span>'}</td>` +
         `<td data-l="価格帯の目安（ブレイク時）">${p.pb !== undefined ? this.pbHtml(p.pb, dg) : '<span class="note">記録なし</span>'}</td>` +
         `<td data-l="${done ? '決済' : '現在値'}">${r.price == null ? '-' : (+r.price).toFixed(dg)}</td>` +
