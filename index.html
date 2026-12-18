@@ -35,7 +35,7 @@
   @media (max-width:640px){
     #status{order:10;flex-basis:100%} .seg .lbl{display:none}
     header{gap:3px;padding:5px 4px} header button{padding:5px 6px;font-size:13px} header .seg button{padding:5px 8px}
-    #link .txt,#tz .txt{display:none}
+    #link .txt,#tz .txt,#loBtn .txt{display:none}
   }
 
   /* チャートの並べ方 */
@@ -79,6 +79,9 @@
   .ipan td{padding:0 3px}
   .ipan td+td{text-align:right;padding-left:12px}
   .indpan.sm .ipan{font-size:9px;line-height:1.35}
+  .ipan.grid td+td{padding-left:8px} .ipan.grid tr.sp td{text-align:left;white-space:normal} .ipan.grid tr.hd td{background:rgba(52,71,93,.85);font-weight:600}
+  .ipan.grid tr:not(.sp) td:last-child{background:rgba(43,59,78,.6)}
+  .indpan.sm .ipan.grid{max-width:230px} .indpan.sm .ipan.grid tr:not(.sp) td:nth-child(2),.indpan.sm .ipan.grid tr:not(.sp) td:nth-child(3){display:none}   /* 狭い画面は「合計」だけ */
   .ichip{background:rgba(15,17,21,.82);border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:2px 6px;font-size:10px;font-weight:700;color:#ffb74d;cursor:pointer;user-select:none;-webkit-user-select:none}
   .ichip.off{color:#6b7280;text-decoration:line-through}
   .rcim td.val .ar{display:inline-block;width:8px;text-align:center;font-weight:700;margin-left:1px}
@@ -115,6 +118,12 @@
   .params label{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--muted)}
   .params input,.params select{width:80px;padding:4px 6px}
   .row{display:flex;gap:8px;justify-content:flex-end;margin-top:12px;flex-wrap:wrap}
+  /* レイアウト */
+  #loBtn{position:relative;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lo-dot{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--warn)}
+  .lo-item{display:flex;gap:6px;margin-bottom:6px} .lo-item .lo-name{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .lo-item.on .lo-name{border-color:var(--warn);color:var(--warn);font-weight:700}
+  .lo-pend{border:1px solid var(--warn);border-radius:8px;padding:8px;margin-bottom:8px;font-size:12px;line-height:1.6} .lo-pend button{margin-left:6px}
   #cfgUrl{width:100%;padding:8px}
   /* ZONE接触一覧 */
   #scan{position:absolute;inset:0;z-index:8;background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
@@ -252,6 +261,7 @@
 </head>
 <body>
 <header>
+  <button id="loBtn" title="レイアウトの切り替え・新規作成">🗂</button>
   <div class="seg" id="layout"><span class="lbl">画面</span></div>
   <button id="link" title="オンにすると全画面の銘柄がそろって切り替わります">🔗<span class="txt"> 連動</span></button>
   <button id="tz" title="時刻表示の切り替え">日本時間</button>
@@ -299,6 +309,18 @@
     <h2>インジケーター（全画面共通）</h2>
     <div id="indList"></div>
     <div class="row"><button id="indClose">閉じる</button></div>
+  </div>
+</div>
+
+<div id="loModal" class="modal hidden">
+  <div class="sheet">
+    <h2>レイアウト</h2>
+    <div id="loList"></div>
+    <div class="row" style="justify-content:flex-start"><button id="loCopy">＋ 今の状態をコピーして新規</button><button id="loNew">＋ 初期状態から新規</button></div>
+    <div class="note" style="margin-top:10px">レイアウトごとに保存：画面の分割・銘柄と時間足・インジケーターの表示と設定。設定を変えると自動で保存します。<br>
+      通知の判定に使う設定（SH/SLの判定方式・セットアップの条件・許容損失など）は全レイアウト共通です。</div>
+    <div class="note" id="loNote" style="margin-top:6px"></div>
+    <div class="row"><button id="loClose">閉じる</button></div>
   </div>
 </div>
 
@@ -426,6 +448,321 @@ const TA = {
   crossover (a, b, i){ return i>0 && a[i]!=null && b[i]!=null && a[i-1]!=null && b[i-1]!=null && a[i] > b[i] && a[i-1] <= b[i-1]; },
   crossunder(a, b, i){ return i>0 && a[i]!=null && b[i]!=null && a[i-1]!=null && b[i-1]!=null && a[i] < b[i] && a[i-1] >= b[i-1]; },
 };
+
+/* =====================================================================
+ *  SH / SL + Dow + ZONE + 集計 v0.5（TradingView の Pine Script を移植）
+ *  ---------------------------------------------------------------------
+ *  ・SH/SL：左右3本すべてより高い（安い）足。同じ向きが続く間は、より高い（安い）ものに置き換える（最新は暫定）
+ *  ・ダウ：計算範囲（初期値77本）の登録済みSH/SLの最初の3点で向きを決め、押し安値／戻り高値を終値で抜けたら転換
+ *  ・ZONE：今のダウと同じ種類のSH（上昇）／SL（下降）の足のヒゲ。元の足から50本以内。
+ *          そのあと始値か終値がヒゲの外へ出たら有効、足全体が実体側の外へ出たら無効。上昇は上端が一番高いもの、下降は下端が一番低いもの
+ *  ・接触：確定足（ヒゲ込み）がZONEに重なる。反発：接触のあと、終値がZONEの外（上昇は上、下降は下）
+ *  ・集計：反発でエントリー（買い・売りは別の台帳。両建て・積み増しあり）。利確幅に届いたら利確。
+ *          「逆張り決済」は反対のエントリーで逆側を全部その価格で決済。スプレッド・手数料は入れない
+ *  Pine と違う点：
+ *  ・確定した足だけで計算（一番右の形成中の足は使わない）。集計は読み込んだ足（最大 MAX_BARS 本）の分だけ
+ *  ・計算時間足が上位足のとき、チャートより前の上位足でダウ・ZONEを先に作っておく（その間の接触・反発は上位足で判定し、集計には入れない）
+ *  ・色・線の太さ・文字の大きさは固定（Pine の初期値）
+ * ===================================================================== */
+const SHSL_ZONE_BARS = 50;
+const SHSL_TF = {'5m':'M5', '15m':'M15', '30m':'M30', '1H':'H1', '4H':'H4', '1D':'D1'};
+const SHSL_CUR = ['USD', 'EUR', 'JPY', 'GBP', 'AUD', 'NZD', 'CAD', 'CHF', 'SGD', 'HKD', 'ZAR', 'MXN', 'TRY', 'NOK', 'SEK', 'DKK', 'PLN', 'CNH', 'HUF', 'CZK'];
+const shslCache = new Map();
+
+// 1pipの価格幅：GOLDは0.1、FXは 0.01（円が後ろ）／0.0001、ほかは最小単位
+function shslPip(sym, digits){
+  const s = String(sym || '').toUpperCase();
+  if (s.includes('XAU') || s.startsWith('GOLD')) return {pip:0.1, kind:'GOLD'};
+  if (SHSL_CUR.includes(s.slice(0, 3)) && SHSL_CUR.includes(s.slice(3, 6))) return {pip: s.slice(3, 6) === 'JPY' ? 0.01 : 0.0001, kind:'FX'};
+  return {pip:Math.pow(10, -(digits != null ? digits : 5)), kind:'最小tick換算'};
+}
+// 配列は古い足→新しい足。左右3本すべてと厳密に比べる
+function shslIsPivot(v, idx, high){
+  if (!(idx >= 3 && idx + 3 < v.length)) return false;
+  const x = v[idx];
+  for (let k = 1; k <= 3; k++){ const l = v[idx - k], r = v[idx + k]; if (high ? !(x > l && x > r) : !(x < l && x < r)) return false; }
+  return true;
+}
+// 区間の最高値／最安値。同じ値は古い足を残す
+function shslExtreme(v, first, last, high){
+  let best = v[first], bi = first;
+  for (let i = first + 1; i <= last; i++){ const x = v[i]; if (high ? x > best : x < best){ best = x; bi = i; } }
+  return [best, bi];
+}
+// 登録ZigZag・ダウ・ZONE（Pine の f_calculate）
+function shslCalc(hs, ls, os, cs, lookback, zoneBars){
+  const n = hs.length, zzT = [], zzI = [];
+  let pT = 0, pI = null, pP = null, dir = 0, ext = null, extI = null, prot = null, protI = null, zI = null, zTop = null, zBot = null, valid = 0;
+  const oldest = Math.max(3, n - 1 - lookback);
+  if (n >= 7 && oldest <= n - 4){
+    for (let i = oldest; i <= n - 4; i++){
+      const ph = shslIsPivot(hs, i, true), pl = shslIsPivot(ls, i, false);
+      const side = ph && pl ? -pT : ph ? 1 : pl ? -1 : 0;   // 同じ足で両方なら直前の反対側（最初は見送り）
+      if (side !== 0){
+        const p = side === 1 ? hs[i] : ls[i];
+        if (side !== pT){ if (pT !== 0){ zzT.push(pT); zzI.push(pI); } pT = side; pI = i; pP = p; }
+        else if (side === 1 ? p > pP : p < pP){ pI = i; pP = p; }
+      }
+    }
+  }
+  if (zzT.length >= 3){
+    const i0 = zzI[0], i2 = zzI[2];
+    dir = zzT[2]; extI = i2; ext = dir === 1 ? hs[i2] : ls[i2];
+    [prot, protI] = dir === 1 ? shslExtreme(ls, i0, i2, false) : shslExtreme(hs, i0, i2, true);
+    for (let i = i2 + 1; i <= n - 1; i++){
+      const h = hs[i], l = ls[i], c = cs[i];
+      if (dir === 1){
+        if (c < prot){
+          [prot, protI] = shslExtreme(hs, protI, i, true);
+          [ext, extI] = shslExtreme(ls, protI, i, false);
+          dir = -1;
+        } else if (h > ext){
+          const [p1, i1] = shslExtreme(ls, extI + 1, i, false);
+          if (i - extI > 3 && shslIsPivot(ls, i1, false)){   // 有効な押しがあるときは、高値を終値で超えるのを待つ
+            if (c > ext){ prot = p1; protI = i1; [ext, extI] = shslExtreme(hs, protI, i, true); }
+          } else { ext = h; extI = i; }                       // 押しがなければ高値だけヒゲで更新
+        }
+      } else {
+        if (c > prot){
+          [prot, protI] = shslExtreme(ls, protI, i, false);
+          [ext, extI] = shslExtreme(hs, protI, i, true);
+          dir = 1;
+        } else if (l < ext){
+          const [p1, i1] = shslExtreme(hs, extI + 1, i, true);
+          if (i - extI > 3 && shslIsPivot(hs, i1, true)){
+            if (c < ext){ prot = p1; protI = i1; [ext, extI] = shslExtreme(ls, protI, i, false); }
+          } else { ext = l; extI = i; }
+        }
+      }
+    }
+  }
+  if (dir !== 0){
+    for (let j = 0; j < zzT.length; j++){
+      const idx = zzI[j];
+      if (!(n - 1 - idx <= zoneBars && zzT[j] === dir)) continue;
+      const top = dir === 1 ? hs[idx] : Math.min(os[idx], cs[idx]), bot = dir === 1 ? Math.max(os[idx], cs[idx]) : ls[idx];
+      let act = false, inv = false;
+      for (let k = idx + 1; k <= n - 1; k++){
+        if (!act) act = dir === 1 ? os[k] > top || cs[k] > top : os[k] < bot || cs[k] < bot;
+        if (act){ inv = dir === 1 ? hs[k] < bot : ls[k] > top; if (inv) break; }
+      }
+      if (act && !inv){
+        valid++;
+        if (zI == null || (dir === 1 ? top > zTop : bot < zBot)){ zI = idx; zTop = top; zBot = bot; }
+      }
+    }
+  }
+  return {dir, ext, extI, prot, protI, zTop, zBot, zI, valid};
+}
+
+function shslCompute(bars, p, ctx){
+  const out = {lines:[], labels:[], shapes:{boxes:[], segs:[]}};
+  const n = bars.length, tf = ctx && ctx.tf, chartSec = TF_SEC[tf] || 60;
+  const note = (t, c)=>{ out.panel = {rows:[['SH/SL＋ダウ＋ZONE', t, '#E5ECF4', c || '#A8B8CA']]}; return out; };
+  if (n < 3) return out;
+  const srcTf = p.src === '現在足' ? tf : (SHSL_TF[p.src] || tf), useChartTf = srcTf === tf, srcSec = TF_SEC[srcTf] || chartSec;
+  if (srcSec < chartSec) return note('計算時間足は、今の足と同じか上の足を選んでください', '#FF7979');
+  let H = null;
+  if (!useChartTf){
+    H = ctx && ctx.htf ? ctx.htf(srcTf) : null;
+    if (!H || !H.length) return note('計算時間足を読み込み中…');
+  }
+  const nc = n - 1;   // 確定した足は 0〜n-2（一番右は形成中）
+  // その足が入る上位足の、1本前（確定済み）の上位足の番号。なければ -1
+  let hp = 0;
+  const prevIdx = t=>{ while (hp + 1 < H.length && H[hp + 1].t <= t) hp++; if (H[hp].t > t) return -1; return H[hp].t + srcSec > t ? hp - 1 : hp; };
+  // 同じ確定足・同じ設定なら前の結果を使う（形成中の足は計算に使わないため）
+  let ck = [ctx && ctx.sym, tf, JSON.stringify(p), bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc, G.serverOffset].join('|');
+  if (H){ const k = prevIdx(bars[nc - 1].t); ck += '|' + H[0].t + '|' + (k >= 0 ? H[k].t + ':' + H[k].c : '-'); hp = 0; }
+  const cid = [ctx && ctx.sym, tf, srcTf].join('|'), hit = shslCache.get(cid);
+  if (hit && hit.key === ck) return hit.out;
+
+  const lookback = Math.max(50, Math.min(250, Math.round(+p.look) || 77)), zoneBars = SHSL_ZONE_BARS;
+  const onSource = p.evTf === '計算時間足', evalBefore = onSource || useChartTf, reverse = p.mode === '逆張り決済';
+  const dg = ctx && ctx.digits != null ? ctx.digits : 5, {pip, kind} = shslPip(ctx && ctx.sym, dg), tpPips = +p.tp > 0 ? +p.tp : 10, tpDist = tpPips * pip, tol = Math.pow(10, -dg) * 1e-6;
+  const cSH = '#E05C5C', cSL = '#26A69A', cUp = '#26A69A', cDn = '#E05C5C', cTouch = '#F5A623';
+  const A = (hex, a)=>{ const v = parseInt(hex.slice(1), 16); return `rgba(${v >> 16 & 255},${v >> 8 & 255},${v & 255},${a})`; };
+
+  // ---- 状態（Pine の var） ----
+  const times = [], O = [], Hi = [], Lo = [], C = [], swings = [], zoneEvents = [], evMarks = [];
+  let lastSrcT = null, lastType = 0;
+  let dir = 0, ext = null, extT = null, prot = null, protT = null, zTop = null, zBot = null, zT = null, zCount = 0;
+  const longs = [], shorts = [];   // 買い：建値の高い順（末尾が一番安い）、売り：安い順（末尾が一番高い）＝末尾が利確に一番近い
+  let longEntries = 0, shortEntries = 0, longClosed = 0, shortClosed = 0, longRev = 0, shortRev = 0, longRevPnl = 0, shortRevPnl = 0, longSum = 0, shortSum = 0;
+  let maxLong = 0, maxShort = 0, maxTotal = 0, minLongF = 0, minShortF = 0, minTotalF = 0, endT = null, firstTradeT = null, lastClose = null, statBars = 0;
+
+  // 接触・反発（ZONEは元の足の時刻と向きで見分ける。状態 0＝未接触、1＝接触済み、2＝反発済み、-1＝無効）
+  const processEvent = (originT, d, top, bot, cT, cH, cL, cC, invalidNow, draw, mark)=>{
+    if (d === 0 || originT == null || top == null || bot == null || !(cT > originT)) return [false, false, 0];
+    let rec = zoneEvents.find(r=>r.t === originT && r.d === d);
+    if (!rec){ rec = {t:originT, d, s:0}; zoneEvents.push(rec); }
+    const old = rec.s; let next = old, firstTouch = false, anyTouch = false, firstReb = false;
+    if (invalidNow) next = old === 2 ? 2 : -1;
+    else if (old >= 0){
+      anyTouch = cH >= bot && cL <= top;
+      firstTouch = old === 0 && anyTouch;
+      if (firstTouch) next = 1;
+      if (next === 1 && (d === 1 ? cC > top : cC < bot)){ firstReb = true; next = 2; }
+    }
+    rec.s = next;
+    if (draw){
+      const dT = p.touch !== '非表示' && (p.touchMode === '初回のみ' ? firstTouch : p.touchMode === '反発前のすべて' ? anyTouch && old !== 2 : anyTouch);
+      const dR = p.reb !== '非表示' && firstReb;
+      if (dT || dR) evMarks.push(Object.assign({d, text: dT && dR ? '接触 / 反発' : dR ? '反発' : '接触', color: dR ? (d === 1 ? cUp : cDn) : cTouch}, mark));
+    }
+    return [firstTouch, firstReb, firstTouch || firstReb ? d : 0];
+  };
+  // 新しい確定した計算足：足を足して、SH/SL・ダウ・ZONEを計算し直す
+  const pushSource = s=>{
+    lastSrcT = s.t;
+    times.push(s.t); O.push(s.o); Hi.push(s.h); Lo.push(s.l); C.push(s.c);
+    if (times.length > lookback + 4){ times.shift(); O.shift(); Hi.shift(); Lo.shift(); C.shift(); }
+    const m = times.length;
+    if (m > zoneBars && zoneEvents.length){   // 50本の範囲を外れた元足の状態は片付ける
+      const oldestT = times[m - 1 - zoneBars];
+      for (let r = zoneEvents.length - 1; r >= 0; r--) if (zoneEvents[r].t < oldestT) zoneEvents.splice(r, 1);
+    }
+    if (m >= 7){   // 最新の確定足の3本前を見て、SH/SLを足すか置き換える
+      const idx = m - 4, isSH = shslIsPivot(Hi, idx, true), isSL = shslIsPivot(Lo, idx, false);
+      const side = isSH && isSL ? -lastType : isSH ? 1 : isSL ? -1 : 0;
+      if (side !== 0){
+        const t = times[idx], pr = side === 1 ? Hi[idx] : Lo[idx], last = swings[swings.length - 1];
+        if (side !== lastType){ swings.push({type:side, t, p:pr}); lastType = side; }
+        else if (side === 1 ? pr > last.p : pr < last.p){ last.t = t; last.p = pr; }
+      }
+    }
+    const r = shslCalc(Hi, Lo, O, C, lookback, zoneBars);
+    dir = r.dir; ext = r.ext; extT = r.extI == null ? null : times[r.extI]; prot = r.prot; protT = r.protI == null ? null : times[r.protI];
+    zTop = r.zTop; zBot = r.zBot; zT = r.zI == null ? null : times[r.zI]; zCount = r.valid;
+  };
+  const before = s=>{   // 足が始まる前から選ばれていたZONEを、その足で判定（無効・50本の期限切れを先に見る）
+    if (zT == null || dir === 0) return [false, false, 0];
+    const invalidNow = dir === 1 ? s.h < zBot : s.l > zTop, aged = times.length > zoneBars && zT < times[times.length - zoneBars];
+    return [zT, dir, zTop, zBot, s.t, s.h, s.l, s.c, invalidNow || aged];
+  };
+  const addPos = (arr, px, long)=>{
+    let lo = 0, hi = arr.length;
+    while (lo < hi){ const mid = (lo + hi) >> 1; if (long ? arr[mid] > px : arr[mid] < px) lo = mid + 1; else hi = mid; }
+    arr.splice(lo, 0, px);
+  };
+  const takeProfit = (arr, long, h, l)=>{
+    let cnt = 0, sum = 0;
+    while (arr.length){ const e = arr[arr.length - 1]; if (!(long ? h + tol >= e + tpDist : l - tol <= e - tpDist)) break; arr.pop(); cnt++; sum += e; }
+    return [cnt, sum];
+  };
+  const enter = (d, px)=>{
+    if (reverse){   // 決済する直前の含み損益も最低値に入れる
+      const lB = (longs.length * px - longSum) / pip, sB = (shortSum - shorts.length * px) / pip;
+      minLongF = Math.min(minLongF, lB); minShortF = Math.min(minShortF, sB); minTotalF = Math.min(minTotalF, lB + sB);
+      if (d === 1){ shortRev += shorts.length; shortRevPnl += shorts.length ? (shortSum - shorts.length * px) / pip : 0; shorts.length = 0; shortSum = 0; }
+      else { longRev += longs.length; longRevPnl += longs.length ? (longs.length * px - longSum) / pip : 0; longs.length = 0; longSum = 0; }
+    }
+    if (d === 1){ addPos(longs, px, true); longEntries++; longSum += px; } else { addPos(shorts, px, false); shortEntries++; shortSum += px; }
+  };
+
+  // ---- 上位足のとき：チャートより前の上位足でダウ・ZONEを先に作る（接触・反発は状態だけ。印も集計もしない） ----
+  if (H && !p._noWarm){
+    const k0 = prevIdx(bars[0].t); hp = 0;
+    for (let k = Math.max(0, k0 - (lookback + 4 + zoneBars)); k < k0; k++){
+      const a = before(H[k]); if (a.length === 9) processEvent(...a, false, null);
+      pushSource(H[k]);
+    }
+  }
+  // ---- 確定したチャートの足を古い順に ----
+  for (let i = 0; i < nc; i++){
+    const b = bars[i];
+    let s = b; if (H){ const k = prevIdx(b.t); s = k >= 0 ? H[k] : null; }
+    const newSrc = !!s && (lastSrcT == null || s.t !== lastSrcT);
+    let reb = false, evDir = 0;
+    if (evalBefore && newSrc){ const a = before(s); if (a.length === 9) [, reb, evDir] = processEvent(...a, true, H ? {srcT:s.t} : {i}); }
+    if (newSrc) pushSource(s);
+    if (!evalBefore) [, reb, evDir] = processEvent(zT, dir, zTop, zBot, b.t, b.h, b.l, b.c, false, true, {i});   // 上位足のZONEを、更新したあとチャートの足で判定
+    // 集計
+    statBars++; endT = b.t + chartSec; lastClose = b.c;
+    const newEntry = reb && evDir !== 0, early = newEntry && onSource && !useChartTf;
+    if (early){   // 上位足で反発を判断：直前の上位足の終値で入り、利確はこの足から見る
+      if (firstTradeT == null) firstTradeT = s.t + srcSec;
+      enter(evDir, s.c);
+      maxLong = Math.max(maxLong, longs.length); maxShort = Math.max(maxShort, shorts.length); maxTotal = Math.max(maxTotal, longs.length + shorts.length);
+    }
+    const [le, ls] = takeProfit(longs, true, b.h, b.l), [se, ss] = takeProfit(shorts, false, b.h, b.l);
+    longClosed += le; shortClosed += se; longSum -= ls; shortSum -= ss;
+    if (!longs.length) longSum = 0; if (!shorts.length) shortSum = 0;
+    if (newEntry && !early){ if (firstTradeT == null) firstTradeT = endT; enter(evDir, b.c); }   // チャートの足で反発：その足の終値で入る
+    maxLong = Math.max(maxLong, longs.length); maxShort = Math.max(maxShort, shorts.length); maxTotal = Math.max(maxTotal, longs.length + shorts.length);
+    const lF = (longs.length * b.c - longSum) / pip, sF = (shortSum - shorts.length * b.c) / pip;
+    minLongF = Math.min(minLongF, lF); minShortF = Math.min(minShortF, sF); minTotalF = Math.min(minTotalF, lF + sF);
+  }
+
+  // ---- 描画 ----
+  // 計算足の時刻 → チャートの足の番号。上位足は、その足の中で一番高い（安い）足。チャートより前は null
+  const lower = t=>{ let a = 0, z = n; while (a < z){ const m = (a + z) >> 1; if (bars[m].t < t) a = m + 1; else z = m; } return a; };
+  const idxOf = (t, side)=>{
+    const a = lower(t); if (a >= n) return null;
+    if (useChartTf) return bars[a].t === t ? a : null;
+    let best = null;
+    for (let k = a; k < n && bars[k].t < t + srcSec; k++) if (best == null || (side === 1 ? bars[k].h > bars[best].h : side === -1 ? bars[k].l < bars[best].l : false)) best = k;
+    return best;
+  };
+  const pts = swings.map(w=>({w, i:idxOf(w.t, w.type)}));
+  if (p.zz !== '非表示') for (let k = 1; k < pts.length; k++){
+    const a = pts[k - 1], b = pts[k]; if (a.i == null || b.i == null) continue;
+    out.shapes.segs.push({i1:a.i, i2:b.i, price:a.w.p, price2:b.w.p, color:'#787b86', width:1});
+  }
+  if (p.swing !== '非表示') for (const q of pts) if (q.i != null) out.labels.push({index:q.i, position: q.w.type === 1 ? 'above' : 'below', color: q.w.type === 1 ? cSH : cSL, text: q.w.type === 1 ? 'SH' : 'SL'});
+  for (const m of evMarks){
+    const i = m.i != null ? m.i : idxOf(m.srcT, m.d === 1 ? -1 : 1); if (i == null) continue;
+    out.labels.push({index:i, position: m.d === 1 ? 'below' : 'above', color:m.color, text:m.text});
+  }
+  if (dir !== 0){
+    const dc = dir === 1 ? cUp : cDn, word = dir === 1 ? '上昇' : '下降', at = (t, side)=>{ const i = t == null ? null : idxOf(t, side); return i == null ? 0 : i; };
+    if (p.dow !== '非表示' && extT != null) out.shapes.segs.push({i1:at(extT, dir), i2:n - 1, ext:true, price:ext, color:dc, width:1, text:word + (dir === 1 ? ' 高値' : ' 安値')});
+    if (p.prot !== '非表示' && protT != null) out.shapes.segs.push({i1:at(protT, -dir), i2:n - 1, ext:true, price:prot, color:dc, width:1, text: dir === 1 ? '押し安値' : '戻り高値'});
+    if (p.zone !== '非表示' && zT != null) out.shapes.boxes.push({i1:at(zT, dir), i2:n - 1, ext:true, top:zTop, bot:zBot, border:dc, fill:A(dc, .17), text:word + ' ZONE', textColor:dc});
+  }
+  // ---- 集計の表（右上） ----
+  if (p.table !== '非表示'){
+    const fg = '#E5ECF4', mu = '#A8B8CA', pos = '#4DD4AE', neg = '#FF7979';
+    const fP = v=>{ const r = Math.abs(v) < 0.05 ? 0 : v; return (r > 0 ? '+' : '') + r.toLocaleString('en-US', {minimumFractionDigits:1, maximumFractionDigits:1}); };
+    const fC = v=>v > 0.05 ? pos : v < -0.05 ? neg : fg;
+    const fR = (a, b)=>b === 0 ? '―' : (100 * a / b).toFixed(1) + '%';
+    const p2 = x=>String(x).padStart(2, '0');
+    const fD = t=>{ if (t == null) return '―'; const d = new Date((t - G.serverOffset + JST) * 1000); return `${d.getUTCFullYear()}/${p2(d.getUTCMonth() + 1)}/${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
+    const gross = (arr, long)=>{ let g = 0, l = 0; if (lastClose != null) for (const e of arr){ const v = (long ? lastClose - e : e - lastClose) / pip; g += Math.max(0, v); l += Math.min(0, v); } return [g, l]; };
+    const lO = longs.length, sO = shorts.length, allE = longEntries + shortEntries, allC = longClosed + shortClosed, allR = longRev + shortRev;
+    const lTP = longClosed * tpPips, sTP = shortClosed * tpPips, lReal = lTP + longRevPnl, sReal = sTP + shortRevPnl;
+    const [lG, lL] = gross(longs, true), [sG, sL] = gross(shorts, false), lN = lG + lL, sN = sG + sL;
+    const row = (t, a, b, c)=>({c:[t, a, b, c], col:[mu, fg, fg, fg]}), pr = (t, a, b)=>({c:[t, fP(a), fP(b), fP(a + b)], col:[mu, fC(a), fC(b), fC(a + b)]});
+    out.panel = {grid:true, rows:[
+      {span:`ZONE反発集計 | ${reverse ? '逆張り決済' : '両建て保持'} | TP ${+tpPips.toFixed(2)} pips`, color:fg, head:true},
+      {span:`開始 ${fD(bars[0].t)}  ～  ${fD(endT)} (JST)`, color:mu},
+      {span:`1pip = ${+pip.toFixed(8)}  (${kind})  |  ${statBars}本` + (useChartTf ? '' : `  |  計算足 ${p.src}`), color:mu},
+      {span:`初回エントリー ${fD(firstTradeT)}`, color:mu},
+      {c:['項目', '買い', '売り', '合計'], col:[fg, fg, fg, fg], head:true},
+      row('エントリー', longEntries, shortEntries, allE),
+      row('TP利確件数', longClosed, shortClosed, allC),
+      row('逆張り決済件数', longRev, shortRev, allR),
+      row('総決済件数', longClosed + longRev, shortClosed + shortRev, allC + allR),
+      row('保有中', lO, sO, lO + sO),
+      row('利確到達率', fR(longClosed, longEntries), fR(shortClosed, shortEntries), fR(allC, allE)),
+      pr('TP利確損益 (pips)', lTP, sTP),
+      pr('逆張り決済損益 (pips)', longRevPnl, shortRevPnl),
+      pr('確定損益 (pips)', lReal, sReal),
+      pr('含み益 (pips)', lG, sG),
+      pr('含み損 (pips)', lL, sL),
+      pr('含み損益 (pips)', lN, sN),
+      pr('総損益 (pips)', lReal + lN, sReal + sN),
+      row('最大同時保有数', maxLong, maxShort, maxTotal),
+      {c:['含み損益最低値', fP(minLongF), fP(minShortF), fP(minTotalF)], col:[mu, fC(minLongF), fC(minShortF), fC(minTotalF)]},
+      {span:'TP損益 + 逆張り決済損益 + 含み損益 = 総損益  |  コストなし', color:mu},
+    ]};
+  }
+  // データウィンドウ相当（検証・ほかの処理から読めるように）
+  out.state = {dir, ext, extT, prot, protT, zTop, zBot, zT, zCount, pip, entries:longEntries + shortEntries, closed:longClosed + shortClosed,
+    longs:longs.slice(), shorts:shorts.slice(), swings:swings.map(w=>Object.assign({}, w)), marks:evMarks.map(m=>({t: m.i != null ? bars[m.i].t : m.srcT, d:m.d, text:m.text}))};
+  shslCache.set(cid, {key:ck, out}); if (shslCache.size > 12) shslCache.delete(shslCache.keys().next().value);
+  return out;
+}
 
 /* =====================================================================
  *  インジケーター定義
@@ -732,6 +1069,27 @@ const INDICATORS = [
   // +100に近いほど濃い緑、-100に近いほど濃い赤。表をタップで隠す（小さな「RCI」ボタンに）、もう一度タップで表示。計算・描画は Panel.renderMeter
   { id:'rcimeter', name:'RCIメーター（5m〜1D）', pane:'main', defaultOn:false, custom:'rcimeter',
     params:[ {key:'n', label:'RCI期間', value:9} ] },
+
+  // SH / SL + Dow + ZONE + 集計 v0.5（TradingView の Pine Script を移植。計算は shslCompute）。右上の集計の表はタップで隠せる
+  { id:'shsl', name:'SH/SL＋ダウ＋ZONE＋集計 v0.5', pane:'main', defaultOn:false, chip:'集計', chipPanel:true,
+    params:[
+      {key:'src', label:'計算時間足', value:'現在足', options:['現在足', '5m', '15m', '30m', '1H', '4H', '1D']},
+      {key:'look', label:'ダウ計算範囲(本・50〜250)', value:77},
+      {key:'swing', label:'SH/SL表示', value:'表示', options:['表示', '非表示']},
+      {key:'zz', label:'ZigZagライン', value:'表示', options:['表示', '非表示']},
+      {key:'dow', label:'ダウ高安', value:'表示', options:['表示', '非表示']},
+      {key:'prot', label:'押し安値/戻り高値', value:'表示', options:['表示', '非表示']},
+      {key:'zone', label:'ZONE', value:'表示', options:['表示', '非表示']},
+      {key:'evTf', label:'接触・反発判定の時間足', value:'チャート足', options:['チャート足', '計算時間足']},
+      {key:'touch', label:'接触マーカー', value:'表示', options:['表示', '非表示']},
+      {key:'reb', label:'反発マーカー', value:'表示', options:['表示', '非表示']},
+      {key:'touchMode', label:'接触の描画回数', value:'初回のみ', options:['初回のみ', '反発前のすべて', 'すべて']},
+      {key:'tp', label:'利確幅(pips)', value:10},
+      {key:'mode', label:'決済モード', value:'両建て保持', options:['両建て保持', '逆張り決済']},
+      {key:'table', label:'集計の表', value:'表示', options:['表示', '非表示']},
+    ],
+    compute(bars, p, TA, ctx){ return shslCompute(bars, p, ctx); }
+  },
 
   // ↓↓↓ ここに自作インジケーターを追加 ↓↓↓
   // {
@@ -4002,7 +4360,7 @@ const Pos = {
       if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
       this.ready = true;
       firebase.auth().getRedirectResult().catch(e=>{ this.msg = 'ログインに失敗しました：' + e.message; paintPos(); });
-      firebase.auth().onAuthStateChanged(u=>{ this.user = u; this.msg = ''; paintPos(); this.connect(); GkSync.onLogin(); });
+      firebase.auth().onAuthStateChanged(u=>{ this.user = u; this.msg = ''; paintPos(); this.connect(); GkSync.onLogin(); Layouts.onLogin(); });
     }catch(e){ this.msg = '初期化に失敗しました：' + e.message; }
     paintPos();
   },
@@ -4114,7 +4472,7 @@ const GkSync = {
     this.last = js;
     try{
       const t = await Pos.user.getIdToken();
-      const r = await fetch(this.url('auth=' + encodeURIComponent(t)), {method:'PUT', body:JSON.stringify(Object.assign({updated:{'.sv':'timestamp'}}, body))});
+      const r = await fetch(this.url('auth=' + encodeURIComponent(t)), {method:'PATCH', body:JSON.stringify(Object.assign({updated:{'.sv':'timestamp'}}, body))});   // PATCH：同じ場所にあるレイアウト（layouts）を消さない
       this.state = r.ok ? 'ok' : r.status === 401 ? 'rules' : 'err:HTTP ' + r.status; this.at = Date.now();
       if (!r.ok) this.last = null;
     }catch(e){ this.state = 'err:' + e.message; this.last = null; }
@@ -4166,8 +4524,217 @@ const DEFAULT_TFS = ['M15','H1','H4','D1'];   // 各画面の最初の時間足
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d){ try{ const v = localStorage.getItem('xmchart.'+k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } },
-  set(k, v){ try{ localStorage.setItem('xmchart.'+k, JSON.stringify(v)); }catch(e){} },
+  set(k, v){ try{ localStorage.setItem('xmchart.'+k, JSON.stringify(v)); }catch(e){} if (this.hook) this.hook(k); },
+  del(k){ try{ localStorage.removeItem('xmchart.'+k); }catch(e){} if (this.hook) this.hook(k); },
+  hook:null,   // 設定が変わったときに呼ぶ（レイアウトの自動保存）
 };
+
+/* =====================================================================
+ *  レイアウト（TradingView の「レイアウト」に相当）
+ *  ---------------------------------------------------------------------
+ *  ・レイアウト＝表示のまとまり：画面の分割数・各画面の銘柄と時間足・連動・時刻表示・インジケーターのオン/オフと設定値・
+ *    表やメーターを隠しているか・GK_ZONEの表示設定
+ *  ・通知の判定に使う設定（GK_SYNC_KEYS と RCI×パーフェクトオーダーの数値）は全レイアウト共通（レイアウトを替えても通知の条件は変わらない）
+ *  ・使用中のレイアウトは、設定を変えるたびに自動で保存する（store.set に連動）
+ *  ・切り替え：保存してある設定に入れ替えて、ページを読み込み直す
+ *  ・ログイン中は Firebase の /gksettings/{uid}/layouts に保存し、ほかの端末と合わせる（レイアウトごとに新しいほうを採用。削除は記録を残して伝える）
+ *    どのレイアウトを使用中かは端末ごと（PCとスマホで別のレイアウトを開いておける）
+ * ===================================================================== */
+const LAYOUT_KEYS = ['layout', 'link', 'tz', 'panes', 'ind', 'indHide', 'gk', 'rcimOpen'];
+const Layouts = {
+  L:null, timer:null, pushTimer:null, mute:false, busy:false, again:false, state:'', at:0, started:false, pending:null, lastSync:0,
+  clone:o=>JSON.parse(JSON.stringify(o)),
+  newId(){ return 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); },
+  cur(){ return this.L.list.find(x=>x.id === this.L.cur) || this.L.list[0]; },
+  saveLocal(){ store.set('layouts', this.L); },
+  // 今の表示設定（判定の設定は入れない）
+  snap(){
+    const gk = Object.assign({}, store.get('gk', {}) || {}); for (const k of GK_SYNC_KEYS) delete gk[k];
+    const ind = this.clone(store.get('ind', {}) || {}); if (ind.rcipo) delete ind.rcipo.p;
+    return {layout:store.get('layout', 1), link:store.get('link', true), tz:store.get('tz', 'jst'), panes:store.get('panes', null), ind, indHide:store.get('indHide', {}) || {},
+      gk, rcimOpen:store.get('rcimOpen', true)};
+  },
+  blank(){ return {layout:1, link:true, tz:store.get('tz', 'jst'), panes:null, ind:{}, indHide:{}, gk:{}, rcimOpen:true}; },
+  // 保存してある設定に入れ替える（判定の設定は今のものを残す）。このあとページを読み込み直す
+  apply(d){
+    this.mute = true;
+    try{
+      const curGk = store.get('gk', {}) || {}, curInd = store.get('ind', {}) || {};
+      const gk = Object.assign({}, d.gk || {}); for (const k of GK_SYNC_KEYS) if (k in curGk) gk[k] = curGk[k];
+      const ind = this.clone(d.ind || {});
+      if (curInd.rcipo && curInd.rcipo.p) ind.rcipo = Object.assign({}, ind.rcipo || {}, {p:curInd.rcipo.p});
+      const put = (k, v)=>{ if (v == null) store.del(k); else store.set(k, v); };
+      put('layout', d.layout); put('link', d.link); put('tz', d.tz); put('panes', d.panes); put('indHide', d.indHide); put('rcimOpen', d.rcimOpen);
+      store.set('ind', ind); store.set('gk', gk);
+    } finally { this.mute = false; }
+  },
+  init(){
+    let L = store.get('layouts', null);
+    if (!L || !Array.isArray(L.list) || !L.list.length){   // 初回：今の設定を最初のレイアウトにする（端末ごとに別の名前で。あとで名前は変えられる）
+      const id = this.newId();
+      L = {cur:id, list:[{id, name:(typeof window !== 'undefined' && window.innerWidth < 700) ? 'メイン（スマホ）' : 'メイン（PC）', updated:Date.now(), data:this.snap()}], del:{}};
+    }
+    if (!L.del) L.del = {};
+    if (!L.list.some(x=>x.id === L.cur)) L.cur = L.list[0].id;
+    this.L = L; this.saveLocal();
+  },
+  // 設定が変わった（store.set から呼ばれる）：少し待ってから使用中のレイアウトに保存
+  touch(k){
+    if (this.mute || !this.L || !LAYOUT_KEYS.includes(k)) return;
+    // 開いた直後（最初の同期が済むまで・最長6秒）は保存を待つ：先にほかの端末の新しい版と比べるため
+    const wait = !this.started && typeof performance !== 'undefined' ? Math.max(800, 6000 - performance.now()) : 800;
+    clearTimeout(this.timer); this.timer = setTimeout(()=>this.flush(), wait);
+  },
+  flush(){
+    clearTimeout(this.timer); this.timer = null;
+    if (!this.L || this.mute) return false;
+    const c = this.cur(), d = this.snap();
+    if (JSON.stringify(d) === JSON.stringify(c.data)) return false;
+    c.data = d; c.updated = Date.now(); this.pending = null; this.saveLocal(); this.later();
+    return true;
+  },
+  later(){ clearTimeout(this.pushTimer); this.pushTimer = setTimeout(()=>this.sync(), 1500); },
+  reload(){ location.reload(); },
+  switchTo(id){
+    this.flush();
+    const t = this.L.list.find(x=>x.id === id); if (!t || id === this.L.cur) return;
+    this.L.cur = id; this.pending = null; this.saveLocal(); this.apply(t.data); this.reload();
+  },
+  create(name, copy){
+    this.flush();
+    const it = {id:this.newId(), name, updated:Date.now(), data: copy ? this.clone(this.cur().data) : this.blank()};
+    this.L.list.push(it); this.L.cur = it.id; this.pending = null; this.saveLocal(); this.apply(it.data); this.reload();
+  },
+  rename(id, name){ const t = this.L.list.find(x=>x.id === id); if (!t || !name || name === t.name) return; t.name = name; t.updated = Date.now(); this.saveLocal(); this.later(); this.paint(); },
+  remove(id){
+    if (id === this.L.cur || this.L.list.length < 2) return;
+    const i = this.L.list.findIndex(x=>x.id === id); if (i < 0) return;
+    this.L.list.splice(i, 1); this.L.del[id] = Date.now(); this.saveLocal(); this.later(); this.paint();
+  },
+  // ほかの端末の変更を反映（使用中のレイアウトが新しくなっていたとき）
+  takePending(){
+    const pd = this.pending; if (!pd) return;
+    const c = this.cur(); c.name = pd.name; c.updated = pd.updated; c.data = pd.data; this.pending = null; this.saveLocal(); this.apply(c.data); this.reload();
+  },
+
+  /* ---- 端末間の同期 ---- */
+  remoteOk(){ return !G.demo && !!Pos.user && !!G.db; },
+  async token(){ return Pos.user.getIdToken(); },
+  remoteUrl(tok){ return Firebase.url(`/gksettings/${Pos.user.uid}/layouts`, 'auth=' + encodeURIComponent(tok)); },
+  toRemote(){
+    const items = {}, del = {}, now = Date.now();
+    for (const l0 of this.L.list){   // 中身は文字で（Firebaseが空の入れ物を消すため）。使用中のレイアウトに未反映の新しい版があるときは、それを消さないようそのまま送る
+      const l = l0.id === this.L.cur && this.pending && this.pending.updated > l0.updated ? this.pending : l0;
+      items[l0.id] = {name:l.name, updated:l.updated, data:JSON.stringify(l.data)};
+    }
+    for (const [id, ts] of Object.entries(this.L.del)) if (now - ts < 90 * 86400000 && !(items[id] && items[id].updated > ts)) del[id] = ts;
+    return {items, del};
+  },
+  // 向こうの内容と合わせる。takeCur：使用中のレイアウトも向こうが新しければ入れ替える（false のときは pending に置く）
+  merge(remote, takeCur){
+    const L = this.L, out = {changed:false, curChanged:false, needPush:false};
+    const items = (remote && remote.items) || {}, rdel = (remote && remote.del) || {};
+    for (const [id, ts0] of Object.entries(rdel)){
+      const ts = +ts0 || 0, i = L.list.findIndex(x=>x.id === id);
+      if (i >= 0 && L.list[i].updated <= ts){
+        if (id === L.cur || L.list.length < 2){ L.list[i].updated = Date.now(); out.changed = true; continue; }   // 使用中のものは消さずに残す
+        L.list.splice(i, 1); out.changed = true;
+      }
+      if (!(L.del[id] >= ts) && !L.list.some(x=>x.id === id)){ L.del[id] = ts; out.changed = true; }
+    }
+    for (const [id, r] of Object.entries(items)){
+      if (!r || typeof r.data !== 'string') continue;
+      const up = +r.updated || 0;
+      if (L.del[id] >= up) continue;   // こちらで消した
+      let data; try{ data = JSON.parse(r.data); }catch(e){ continue; }
+      const l = L.list.find(x=>x.id === id);
+      if (!l){ L.list.push({id, name:String(r.name || 'レイアウト'), updated:up, data}); out.changed = true; continue; }
+      if (!(up > l.updated)) continue;
+      const diff = JSON.stringify(data) !== JSON.stringify(l.data);
+      if (id === L.cur && diff && !takeCur){ this.pending = {name:String(r.name || l.name), updated:up, data}; continue; }
+      if (id === L.cur && diff) out.curChanged = true;
+      l.name = String(r.name || l.name); l.updated = up; l.data = data; out.changed = true;
+    }
+    for (const l of L.list){ const r = items[l.id]; if (!r || !((+r.updated || 0) >= l.updated)) out.needPush = true; }
+    for (const [id, ts] of Object.entries(L.del)) if (!(rdel[id] >= ts) && items[id] && !((+items[id].updated || 0) > ts)) out.needPush = true;
+    return out;
+  },
+  // 自動の読み込み直しは20秒に1回まで（繰り返しを防ぐ）
+  canAuto(){ try{ return Date.now() - (+sessionStorage.getItem('xmchart.loReload') || 0) >= 20000; }catch(e){ return false; } },
+  markAuto(){ try{ sessionStorage.setItem('xmchart.loReload', String(Date.now())); }catch(e){} },
+  // startup：ページを開いた直後の1回（使用中のレイアウトがほかの端末で新しくなっていたら、そのまま反映して読み込み直す）
+  async sync(startup){
+    if (!this.L || !this.remoteOk()){ this.paint(); return; }
+    if (this.busy){ this.again = true; return; }
+    this.busy = true; clearTimeout(this.pushTimer);
+    try{
+      const take = !!startup && this.canAuto();
+      if (!take){ this.flush(); clearTimeout(this.pushTimer); }   // 開いた直後は先に向こうと比べる（こちらの保存で上書きしないように）
+      const tok = await this.token();
+      const r = await fetch(this.remoteUrl(tok), {cache:'no-store'});
+      if (r.status === 401 || r.status === 403){ this.state = 'rules'; return; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const m = this.merge(await r.json(), take);
+      if (m.changed) this.saveLocal();
+      if (m.needPush){
+        const w = await fetch(this.remoteUrl(tok), {method:'PUT', body:JSON.stringify(this.toRemote())});
+        if (w.status === 401 || w.status === 403){ this.state = 'rules'; return; }
+        if (!w.ok) throw new Error('HTTP ' + w.status);
+      }
+      this.state = 'ok'; this.at = this.lastSync = Date.now();
+      if (m.curChanged){ this.markAuto(); this.apply(this.cur().data); this.reload(); return; }   // 使用中のレイアウトがほかの端末で新しくなっていた
+    }catch(e){ this.state = 'err:' + e.message; }
+    finally{ this.busy = false; this.paint(); if (this.again){ this.again = false; this.sync(); } }
+  },
+  onLogin(){
+    if (!this.L || !this.remoteOk()){ this.paint(); return; }
+    const first = !this.started && (typeof performance === 'undefined' || performance.now() < 20000); this.started = true; this.sync(first);
+  },
+  text(){
+    if (G.demo) return 'デモ表示中は、この端末だけに保存します。';
+    if (!Pos.user) return '未ログイン：この端末だけに保存しています。⚙ の「保有ポジション」欄から Google でログインすると、PCとスマホで同じレイアウトを使えます。';
+    if (this.state === 'rules') return 'ほかの端末と合わせられません（Firebaseのルールで gksettings への書き込みが許可されていません）。この端末には保存されています。';
+    if (this.state.startsWith('err:')) return `ほかの端末と合わせられませんでした（${this.state.slice(4)}）。この端末には保存されています。`;
+    if (this.state === 'ok') return `ほかの端末と同期済み（${new Date(this.at).toTimeString().slice(0, 5)}）。どのレイアウトを開いているかは端末ごとです。`;
+    return 'ほかの端末と同期中…';
+  },
+
+  /* ---- 画面 ---- */
+  paint(){
+    if (typeof document === 'undefined' || !this.L) return;
+    const btn = $('loBtn'); if (btn){ btn.innerHTML = '🗂<span class="txt"> ' + esc(this.cur().name) + '</span>' + (this.pending ? '<span class="lo-dot"></span>' : ''); }
+    const box = $('loList'); if (!box || $('loModal').classList.contains('hidden')) return;
+    box.innerHTML = (this.pending ? `<div class="lo-pend">使用中のレイアウトが、ほかの端末で更新されています。<button data-act="take">反映する</button></div>` : '') +
+      this.L.list.map(l=>{
+        const on = l.id === this.L.cur;
+        return `<div class="lo-item${on ? ' on' : ''}" data-id="${esc(l.id)}"><button class="lo-name" data-act="use">${on ? '✓ ' : ''}${esc(l.name)}</button>` +
+          `<button data-act="ren" title="名前を変える">✎</button><button data-act="del" title="${on ? '使用中のレイアウトは削除できません' : '削除'}"${on || this.L.list.length < 2 ? ' disabled' : ''}>🗑</button></div>`;
+      }).join('');
+    $('loNote').textContent = this.text();
+  },
+  open(){ $('loModal').classList.remove('hidden'); this.paint(); if (Date.now() - this.lastSync > 5000) this.sync(); },
+  bind(){
+    $('loBtn').onclick = ()=>this.open();
+    $('loClose').onclick = ()=>$('loModal').classList.add('hidden');
+    $('loModal').onclick = e=>{ if (e.target.id === 'loModal') $('loModal').classList.add('hidden'); };
+    const ask = (msg, def)=>{ const v = prompt(msg, def); return v == null ? null : v.trim().slice(0, 30); };
+    $('loCopy').onclick = ()=>{ const n = ask('新しいレイアウトの名前（今の状態をコピーして作ります）', this.cur().name + ' のコピー'); if (n) this.create(n, true); };
+    $('loNew').onclick = ()=>{ const n = ask('新しいレイアウトの名前（初期状態から作ります）', '新しいレイアウト'); if (n) this.create(n, false); };
+    $('loList').onclick = e=>{
+      const b = e.target.closest('button[data-act]'); if (!b) return;
+      if (b.dataset.act === 'take'){ this.takePending(); return; }
+      const id = b.closest('.lo-item').dataset.id, l = this.L.list.find(x=>x.id === id); if (!l) return;
+      if (b.dataset.act === 'use'){ if (id !== this.L.cur) this.switchTo(id); }
+      else if (b.dataset.act === 'ren'){ const n = ask('レイアウトの名前', l.name); if (n) this.rename(id, n); }
+      else if (b.dataset.act === 'del'){ if (confirm(`「${l.name}」を削除します。ほかの端末からも消えます。よろしいですか？`)) this.remove(id); }
+    };
+    document.addEventListener('visibilitychange', ()=>{ if (document.hidden) this.flush(); else if (Date.now() - this.lastSync > 60000) this.sync(); });
+    window.addEventListener('pagehide', ()=>this.flush());
+    this.paint();
+  },
+};
+store.hook = k=>Layouts.touch(k);
+Layouts.init();
 
 // 全画面共通の状態
 const G = {
@@ -4574,8 +5141,8 @@ class Panel {
     this.indLines = [];
     for (const ind of INDICATORS){
       const st = indState[ind.id]; if (!st.on || ind.custom) continue;
-      if (ind.chip && indHidden(ind.id)){ shapes.panels.push({id:ind.id, chip:ind.chip, hidden:true}); continue; }   // タップで隠し中：小さなボタンだけ
-      const ctx = {zoneDiv:(j, sd, pp, budget)=>this.gk.rciZoneDivOk(j, sd, pp, budget), pending:false, digits:this.digits, tf:this.tf, ltf:tf=>this.ltfBars(tf, ctx)};
+      if (ind.chip && !ind.chipPanel && indHidden(ind.id)){ shapes.panels.push({id:ind.id, chip:ind.chip, hidden:true}); continue; }   // タップで隠し中：小さなボタンだけ（chipPanel の指標は表だけ隠す）
+      const ctx = {zoneDiv:(j, sd, pp, budget)=>this.gk.rciZoneDivOk(j, sd, pp, budget), pending:false, digits:this.digits, tf:this.tf, sym:this.sym && this.sym.key, ltf:tf=>this.ltfBars(tf, ctx), htf:tf=>this.htfBars(tf, ctx)};
       let res; try{ res = ind.compute(bars, st.p, TA, ctx) || {}; }catch(e){ console.error(ind.name, e); continue; }
       if (ctx.pending && !this.indRetry){ this.indRetry = setTimeout(()=>{ this.indRetry = null; this.schedule(true); }, 400); }   // データ待ち・計算の続きは少し後に
       for (const ln of res.lines || []){
@@ -4621,7 +5188,8 @@ class Panel {
       const T = i=>bars[Math.max(0, Math.min(n - 1, i))].t;
       for (const b of (res.shapes && res.shapes.boxes) || []) shapes.boxes.push(Object.assign({}, b, {t1:T(b.i1), t2:T(b.i2)}));
       for (const g of (res.shapes && res.shapes.segs) || []) shapes.segs.push(Object.assign({}, g, {t1:T(g.i1), t2:T(g.i2)}));
-      if (res.panel) shapes.panels.push(Object.assign({id:ind.id, chip:ind.chip}, res.panel));
+      if (ind.chipPanel && indHidden(ind.id)) shapes.panels.push({id:ind.id, chip:ind.chip, hidden:true});
+      else if (res.panel) shapes.panels.push(Object.assign({id:ind.id, chip:ind.chip}, res.panel));
       else if (ind.chip) shapes.panels.push({id:ind.id, chip:ind.chip});   // 表を出さない設定でも、隠すためのボタンは出す
       for (const lb of res.labels || []){
         if (lb.index < 0 || lb.index >= n) continue;
@@ -4723,6 +5291,13 @@ class Panel {
     let h = '';
     for (const P of list){
       if (!P.rows){ h += `<div class="ichip${P.hidden ? ' off' : ''}" data-ind="${P.id}" title="${P.hidden ? 'タップで表示' : 'タップで隠す'}">${esc(P.chip || '')}</div>`; continue; }
+      if (P.grid){   // 複数列の表（行：{c:[…], col:[色…], head} または {span:文字, color, head}）
+        const nc = Math.max(...P.rows.map(r=>r.c ? r.c.length : 1));
+        h += `<table class="ipan grid"${P.chip ? ` data-ind="${P.id}" title="タップで隠す"` : ''}>` + P.rows.map(r=>r.span != null ?
+          `<tr class="sp${r.head ? ' hd' : ''}"><td colspan="${nc}" style="color:${r.color || '#c9ced6'}">${esc(r.span)}</td></tr>` :
+          `<tr${r.head ? ' class="hd"' : ''}>` + r.c.map((t, i)=>`<td style="color:${(r.col && r.col[i]) || '#fff'}">${esc(String(t))}</td>`).join('') + '</tr>').join('') + '</table>';
+        continue;
+      }
       h += `<table class="ipan"${P.chip ? ` data-ind="${P.id}" title="タップで隠す"` : ''}>` + P.rows.map(r=>
         `<tr><td style="color:${r[2] || '#c9ced6'}">${esc(r[0])}</td><td style="color:${r[3] || '#fff'}">${esc(r[1])}</td></tr>`).join('') + '</table>';
     }
@@ -4738,7 +5313,7 @@ class Panel {
     if (a.left < b.right + 4 && a.top < b.bottom + 4) pe.style.top = (me.offsetTop + me.offsetHeight + 6) + 'px';
   }
 
-  // 指標の箱（boxes）・水平線（segs）
+  // 指標の箱（boxes）・線（segs。price2 があれば斜め）。ext：画面の右端まで伸ばす
   shapePrim(){
     const self = this, prim = {
       attached(p){ prim.req = p.requestUpdate; self.shapePrimRef = prim; },
@@ -4756,7 +5331,8 @@ class Panel {
       const W = mediaSize.width, small = W < 420;
       if (background){
         for (const b of S.boxes){
-          const x1 = X(b.t1), x2 = X(b.t2), y1 = Y(b.top), y2 = Y(b.bot); if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+          const x1 = X(b.t1), x2 = b.ext ? W + 2 : X(b.t2), y1 = Y(b.top), y2 = Y(b.bot); if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+          if (b.text){ ctx.save(); ctx.font = `${small ? 10 : 11}px sans-serif`; ctx.textBaseline = 'bottom'; ctx.textAlign = 'right'; ctx.fillStyle = b.textColor || b.border; ctx.fillText(b.text, W - 4, Math.min(y1, y2) - 2); ctx.restore(); }
           ctx.fillStyle = b.fill; ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1);
           ctx.strokeStyle = b.border; ctx.lineWidth = 1; ctx.strokeRect(Math.min(x1, x2) + .5, Math.min(y1, y2) + .5, Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1);
         }
@@ -4764,8 +5340,9 @@ class Panel {
       }
       ctx.save(); ctx.font = `${small ? 10 : 11}px sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
       for (const g of S.segs){
-        const x1 = X(g.t1), x2 = X(g.t2), y = Y(g.price); if (x1 == null || x2 == null || y == null) continue;
+        const x1 = X(g.t1), x2 = g.ext ? W : X(g.t2), y = Y(g.price); if (x1 == null || x2 == null || y == null) continue;
         ctx.strokeStyle = g.color; ctx.lineWidth = g.width || 1; ctx.setLineDash(g.dash ? [5, 4] : []);
+        if (g.price2 != null){ const y2 = Y(g.price2); if (y2 == null) continue; ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]); continue; }   // 斜めの線（ZigZag）
         ctx.beginPath(); ctx.moveTo(x1, Math.round(y) + .5); ctx.lineTo(Math.max(x2, x1 + 1), Math.round(y) + .5); ctx.stroke(); ctx.setLineDash([]);
         if (g.text){   // 線の右端の右に。画面の右端からはみ出すときは、右端に寄せて線の上に
           ctx.fillStyle = g.color; const tw = ctx.measureText(g.text).width, tx = Math.max(x2, x1) + 4;
@@ -4791,6 +5368,26 @@ class Panel {
     }
     if (!c.bars){ if (ctx) ctx.pending = true; return null; }
     return Replay.active ? c.bars.filter(x=>x.t < Replay.T) : c.bars;
+  }
+
+  // 上位足（指標の計算用。例：SH/SL＋ダウ＋ZONE の計算時間足）。まだなら読み込み、ライブ中は5秒ごとに末尾を取り直す。読み込み中は null
+  // リプレイ中は全部の足を返す（使う側が、その時刻より前に確定した足だけを使う）
+  htfBars(tf, ctx){
+    if (!this.sym || !TF_SEC[tf] || TF_SEC[tf] <= TF_SEC[this.tf]) return null;
+    const key = this.sym.key + (Replay.active ? ':rp' : '');
+    if (!this.htfc || this.htfc.key !== key) this.htfc = {key, m:{}};
+    let c = this.htfc.m[tf]; if (!c) c = this.htfc.m[tf] = {bars:null, at:0, loading:false};
+    if (!c.loading && (!c.bars || (!Replay.active && Date.now() - c.at > 5000))){
+      c.loading = true; const first = !c.bars, mine = this.htfc;
+      (Replay.active ? Replay.get(this.sym.key, tf) : G.src.history(this.sym.key, tf, first ? 700 : 5)).then(b=>{
+        if (this.htfc !== mine) return;
+        if (first) c.bars = b.slice();
+        else for (const x of b){ const i = c.bars.findIndex(y=>y.t === x.t); if (i >= 0) c.bars[i] = x; else if (!c.bars.length || x.t > c.bars[c.bars.length - 1].t) c.bars.push(x); }
+        c.at = Date.now(); c.loading = false; if (first) this.schedule(true);
+      }).catch(()=>{ c.loading = false; c.at = Date.now(); });
+    }
+    if (!c.bars){ if (ctx) ctx.pending = true; return null; }
+    return c.bars;
   }
 
   /* ---- RCIメーター：5m〜1Dの今のRCIを帯（20刻み）で表示 ---- */
@@ -5064,6 +5661,7 @@ function buildIndList(){
     box.appendChild(item);
   }
 }
+Layouts.bind();
 $('gkClose').onclick = gkCloseDetail;
 $('gkDetail').onclick = e=>{ const tr = e.target.closest('tr[data-goto]'); if (tr){ const el = document.getElementById(tr.dataset.goto); if (el) el.scrollIntoView({behavior:'smooth', block:'start'}); } };
 $('gkModal').onclick = e=>{ if (e.target.id === 'gkModal') gkCloseDetail(); };
