@@ -458,7 +458,9 @@ const TA = {
  *          そのあと始値か終値がヒゲの外へ出たら有効、足全体が実体側の外へ出たら無効。上昇は上端が一番高いもの、下降は下端が一番低いもの
  *  ・接触：確定足（ヒゲ込み）がZONEに重なる。反発：接触のあと、終値がZONEの外（上昇は上、下降は下）
  *  ・集計：反発でエントリー（買い・売りは別の台帳。両建て・積み増しあり）。
- *          利確の方法「合計で全決済」（初期値）：保有中の全ポジション（買い・売り合わせて）の含み損益の合計が利確幅に届いたら、全部決済
+ *          利確の方法「金額の合計で全決済」（初期値。EAと同じ）：保有中の全ポジション（買い・売り合わせて）の含み損益の合計が目標額に届いたら、全部決済。
+ *              金額＝価格差 ×（1ティックの価値÷ティックの幅）× ロット。ティックの価値は今の値を全期間に当てる。スワップは入れない
+ *          利確の方法「pipsの合計で全決済」：同じ考え方で、pipsの合計が利確幅に届いたら全部決済
  *          利確の方法「ポジションごと」（Pine と同じ）：ポジションごとに、利確幅に届いたら利確
  *          「逆張り決済」は反対のエントリーで逆側を全部その価格で決済。
  *          スプレッド：買いは Ask（足の価格＋スプレッド）で入って Bid（足の価格）で利確、売りは Bid で入って Ask で利確（MT5と同じ）。
@@ -587,8 +589,17 @@ function shslCompute(bars, p, ctx){
   const sk = spIn + ':' + spPips;
   let fin = base.res.get(sk);
   if (!fin){
-    const led = shslLedger(bars, nc, base.ents, {pip, tpPips:+p.tp > 0 ? +p.tp : 10, sp:spPips * pip, reverse:p.mode === '逆張り決済', basket:p.tpMode !== 'ポジションごと', tol:Math.pow(10, -dg) * 1e-6, chartSec});
-    fin = Object.assign({}, base.out, {state:Object.assign({}, base.out.state, {pip, sp:spPips * pip, entries:led.longEntries + led.shortEntries, closed:led.longClosed + led.shortClosed, longs:led.longs, shorts:led.shorts, baskets:led.baskets})});
+    if (p.tpMode === '合計で全決済') p.tpMode = '金額の合計で全決済';   // 前の版の選択肢
+    const tpPips = +p.tp > 0 ? +p.tp : 10, tpMoney = +p.tpMoney > 0 ? +p.tpMoney : 100, spec = ctx && ctx.spec;
+    // ロット（銘柄の最小・刻みに合わせる）と、価格1あたりの金額
+    let lots = +p.lots > 0 ? +p.lots : 0.01;
+    if (spec){ const st = spec.vstep > 0 ? spec.vstep : 0.01; lots = Math.floor(lots / st + 1e-9) * st; if (lots < spec.vmin) lots = spec.vmin; if (spec.vmax > 0 && lots > spec.vmax) lots = spec.vmax; lots = +lots.toFixed(3); }
+    const perPx = spec && spec.tv > 0 && spec.ts > 0 ? spec.tv / spec.ts * lots : 0;
+    let tpKind = p.tpMode === 'ポジションごと' ? 'each' : p.tpMode === 'pipsの合計で全決済' ? 'pips' : 'money', noSpec = false;
+    if (tpKind === 'money' && !(perPx > 0)){ tpKind = 'pips'; noSpec = true; }   // 金額に直せない（EA 1.40より前）→ pipsで
+    const led = shslLedger(bars, nc, base.ents, {pip, tpPips, tpDist: tpKind === 'money' ? tpMoney / perPx : tpPips * pip, sp:spPips * pip, reverse:p.mode === '逆張り決済', basket:tpKind !== 'each', tol:Math.pow(10, -dg) * 1e-6, chartSec});
+    Object.assign(led, {tpKind, tpMoney, lots, perPx, noSpec});
+    fin = Object.assign({}, base.out, {state:Object.assign({}, base.out.state, {pip, sp:spPips * pip, entries:led.longEntries + led.shortEntries, closed:led.longClosed + led.shortClosed, longs:led.longs, shorts:led.shorts, baskets:led.baskets, tpKind:led.tpKind, lots:led.lots, perPx:led.perPx, tpDist:led.tpDist})});
     if (p.table !== '非表示') fin.panel = shslTable(bars, p, led, {pip, kind, spPips, spAuto:spIn < 0, useChartTf});
     base.res.set(sk, fin); if (base.res.size > 8) base.res.delete(base.res.keys().next().value);
   }
@@ -713,7 +724,7 @@ function shslSignals(bars, p, ctx, H, e){
 // 第2段：集計（独立ポジションの台帳）。買いと売りは別の台帳で、両建て・積み増しあり。o.sp＝スプレッドの価格幅
 //   買い：Ask（足の価格＋sp）で入り、足の高値（Bid）が 建値＋利確幅 に届いたら利確。売り：Bid で入り、足の安値＋sp（Ask）が 建値−利確幅 に届いたら利確
 function shslLedger(bars, nc, ents, o){
-  const {pip, tpPips, sp, reverse, basket, tol, chartSec} = o, tpDist = tpPips * pip;
+  const {pip, tpPips, sp, reverse, basket, tol, chartSec} = o, tpDist = o.tpDist != null ? o.tpDist : tpPips * pip;
   const longs = [], shorts = [];   // 買い：建値の高い順（末尾が一番安い）、売り：安い順（末尾が一番高い）＝末尾が利確に一番近い
   let longEntries = 0, shortEntries = 0, longClosed = 0, shortClosed = 0, longRev = 0, shortRev = 0, longRevPnl = 0, shortRevPnl = 0, longSum = 0, shortSum = 0;
   let maxLong = 0, maxShort = 0, maxTotal = 0, minLongF = 0, minShortF = 0, minTotalF = 0, endT = null, firstTradeT = null, lastClose = null, statBars = 0;
@@ -771,7 +782,7 @@ function shslLedger(bars, nc, ents, o){
     minLongF = Math.min(minLongF, lF); minShortF = Math.min(minShortF, sF); minTotalF = Math.min(minTotalF, lF + sF);
   }
   return {longs, shorts, longEntries, shortEntries, longClosed, shortClosed, longRev, shortRev, longRevPnl, shortRevPnl, maxLong, maxShort, maxTotal, minLongF, minShortF, minTotalF,
-    endT, firstTradeT, lastClose, statBars, tpPips, sp, reverse, basket, longTp, shortTp, baskets};
+    endT, firstTradeT, lastClose, statBars, tpPips, sp, reverse, basket, longTp, shortTp, baskets, tpDist};
 }
 // 集計の表（右上）
 function shslTable(bars, p, L, o){
@@ -787,10 +798,17 @@ function shslTable(bars, p, L, o){
   const lTP = L.longTp, sTP = L.shortTp, lReal = lTP + longRevPnl, sReal = sTP + shortRevPnl;
   const [lG, lL] = gross(longs, true), [sG, sL] = gross(shorts, false), lN = lG + lL, sN = sG + sL;
   const row = (t, a, b, c)=>({c:[t, a, b, c], col:[mu, fg, fg, fg]}), pr = (t, a, b)=>({c:[t, fP(a), fP(b), fP(a + b)], col:[mu, fC(a), fC(b), fC(a + b)]});
+  // 金額（口座通貨）：pips × 1pipの価格幅 × 価格1あたりの金額
+  const cur = typeof G !== 'undefined' && G.currency && G.currency !== 'JPY' ? G.currency : '円', k = pip * (L.perPx || 0);
+  const fM = v=>{ const r = Math.round(v * k); return (r > 0 ? '+' : '') + r.toLocaleString('en-US'); };
+  const mr = (t, a, b)=>({c:[t, fM(a), fM(b), fM(a + b)], col:[mu, fC(a), fC(b), fC(a + b)]});
+  const money = L.perPx > 0, how = L.tpKind === 'money' ? `合計 ${(+L.tpMoney).toLocaleString('en-US')}${cur} で全決済` : L.tpKind === 'pips' ? `合計 ${+tpPips.toFixed(2)} pips で全決済` : `TP ${+tpPips.toFixed(2)} pips`;
   return {grid:true, rows:[
-    {span:`ZONE反発集計 | ${L.reverse ? '逆張り決済' : '両建て保持'} | ` + (L.basket ? `合計 ${+tpPips.toFixed(2)} pips で全決済` : `TP ${+tpPips.toFixed(2)} pips`), color:fg, head:true},
+    {span:`ZONE反発集計 | ${L.reverse ? '逆張り決済' : '両建て保持'} | ${how}`, color:fg, head:true},
     {span:`開始 ${fD(bars[0].t)}  ～  ${fD(L.endT)} (JST)`, color:mu},
     {span:`1pip = ${+pip.toFixed(8)}  (${kind})  |  ${L.statBars}本` + (useChartTf ? '' : `  |  計算足 ${p.src}`), color:mu},
+    ...(money ? [{span:`${L.lots}ロット：1pip ≒ ${(+(k).toFixed(k < 10 ? 1 : 0)).toLocaleString('en-US')}${cur}` + (L.tpKind === 'money' ? `（目標 ≒ ${+(L.tpDist / pip).toFixed(1)}pips）` : ''), color:mu}] :
+      L.noSpec ? [{span:'金額に直せないので、pipsの合計で計算しています（EA 1.40以降が必要）', color:neg}] : []),
     {span:`初回エントリー ${fD(L.firstTradeT)}`, color:mu},
     {c:['項目', '買い', '売り', '合計'], col:[fg, fg, fg, fg], head:true},
     row('エントリー', longEntries, shortEntries, allE),
@@ -807,9 +825,10 @@ function shslTable(bars, p, L, o){
     pr('含み損 (pips)', lL, sL),
     pr('含み損益 (pips)', lN, sN),
     pr('総損益 (pips)', lReal + lN, sReal + sN),
+    ...(money ? [mr(`確定損益 (${cur})`, lReal, sReal), mr(`含み損益 (${cur})`, lN, sN), mr(`総損益 (${cur})`, lReal + lN, sReal + sN)] : []),
     row('最大同時保有数', L.maxLong, L.maxShort, L.maxTotal),
     {c:['含み損益最低値', fP(L.minLongF), fP(L.minShortF), fP(L.minTotalF)], col:[mu, fC(L.minLongF), fC(L.minShortF), fC(L.minTotalF)]},
-    {span:'TP損益 + 逆張り決済損益 + 含み損益 = 総損益  |  ' + (spPips > 0 ? `スプレッド込み（${spAuto ? '今の値 ' : ''}${spPips}pips を全期間に適用）` : 'コストなし'), color:mu},
+    {span:'TP損益 + 逆張り決済損益 + 含み損益 = 総損益  |  ' + (spPips > 0 ? `スプレッド込み（${spAuto ? '今の値 ' : ''}${spPips}pips を全期間に適用）` : 'コストなし') + (money ? '・スワップなし' : ''), color:mu},
   ]};
 }
 
@@ -1133,8 +1152,10 @@ const INDICATORS = [
       {key:'touch', label:'接触マーカー', value:'表示', options:['表示', '非表示']},
       {key:'reb', label:'反発マーカー', value:'表示', options:['表示', '非表示']},
       {key:'touchMode', label:'接触の描画回数', value:'初回のみ', options:['初回のみ', '反発前のすべて', 'すべて']},
-      {key:'tp', label:'利確幅(pips)', value:10},
-      {key:'tpMode', label:'利確の方法', value:'合計で全決済', options:['合計で全決済', 'ポジションごと']},
+      {key:'tpMode', label:'利確の方法', value:'金額の合計で全決済', options:['金額の合計で全決済', 'pipsの合計で全決済', 'ポジションごと']},
+      {key:'tpMoney', label:'利確の目標額(金額のとき)', value:100},
+      {key:'lots', label:'ロット(金額の計算用)', value:0.01},
+      {key:'tp', label:'利確幅(pips・pipsのとき)', value:10},
       {key:'sp', label:'スプレッド(pips)：-1＝今の値／0＝なし', value:-1, signed:true},
       {key:'mode', label:'決済モード', value:'両建て保持', options:['両建て保持', '逆張り決済']},
       {key:'table', label:'集計の表', value:'表示', options:['表示', '非表示']},
@@ -5193,7 +5214,7 @@ class Panel {
     for (const ind of INDICATORS){
       const st = indState[ind.id]; if (!st.on || ind.custom) continue;
       if (ind.chip && !ind.chipPanel && indHidden(ind.id)){ shapes.panels.push({id:ind.id, chip:ind.chip, hidden:true}); continue; }   // タップで隠し中：小さなボタンだけ（chipPanel の指標は表だけ隠す）
-      const ctx = {zoneDiv:(j, sd, pp, budget)=>this.gk.rciZoneDivOk(j, sd, pp, budget), pending:false, digits:this.digits, tf:this.tf, sym:this.sym && this.sym.key, spread:this.quote && this.quote.sp != null ? gkSpPx(+this.quote.sp, this.digits) : null, ltf:tf=>this.ltfBars(tf, ctx), htf:tf=>this.htfBars(tf, ctx)};
+      const ctx = {zoneDiv:(j, sd, pp, budget)=>this.gk.rciZoneDivOk(j, sd, pp, budget), pending:false, digits:this.digits, tf:this.tf, sym:this.sym && this.sym.key, spec:this.sym && this.sym.spec, spread:this.quote && this.quote.sp != null ? gkSpPx(+this.quote.sp, this.digits) : null, ltf:tf=>this.ltfBars(tf, ctx), htf:tf=>this.htfBars(tf, ctx)};
       let res; try{ res = ind.compute(bars, st.p, TA, ctx) || {}; }catch(e){ console.error(ind.name, e); continue; }
       if (ctx.pending && !this.indRetry){ this.indRetry = setTimeout(()=>{ this.indRetry = null; this.schedule(true); }, 400); }   // データ待ち・計算の続きは少し後に
       for (const ln of res.lines || []){
