@@ -457,7 +457,9 @@ const TA = {
  *  ・ZONE：今のダウと同じ種類のSH（上昇）／SL（下降）の足のヒゲ。元の足から50本以内。
  *          そのあと始値か終値がヒゲの外へ出たら有効、足全体が実体側の外へ出たら無効。上昇は上端が一番高いもの、下降は下端が一番低いもの
  *  ・接触：確定足（ヒゲ込み）がZONEに重なる。反発：接触のあと、終値がZONEの外（上昇は上、下降は下）
- *  ・集計：反発でエントリー（買い・売りは別の台帳。両建て・積み増しあり）。利確幅に届いたら利確。
+ *  ・集計：反発でエントリー（買い・売りは別の台帳。両建て・積み増しあり）。
+ *          利確の方法「合計で全決済」（初期値）：保有中の全ポジション（買い・売り合わせて）の含み損益の合計が利確幅に届いたら、全部決済
+ *          利確の方法「ポジションごと」（Pine と同じ）：ポジションごとに、利確幅に届いたら利確
  *          「逆張り決済」は反対のエントリーで逆側を全部その価格で決済。
  *          スプレッド：買いは Ask（足の価格＋スプレッド）で入って Bid（足の価格）で利確、売りは Bid で入って Ask で利確（MT5と同じ）。
  *          足ごとの過去のスプレッドは持っていないので、全期間に同じ値（今の値か、設定した値）を当てる。0 なら Pine と同じ（コストなし）
@@ -585,8 +587,8 @@ function shslCompute(bars, p, ctx){
   const sk = spIn + ':' + spPips;
   let fin = base.res.get(sk);
   if (!fin){
-    const led = shslLedger(bars, nc, base.ents, {pip, tpPips:+p.tp > 0 ? +p.tp : 10, sp:spPips * pip, reverse:p.mode === '逆張り決済', tol:Math.pow(10, -dg) * 1e-6, chartSec});
-    fin = Object.assign({}, base.out, {state:Object.assign({}, base.out.state, {pip, sp:spPips * pip, entries:led.longEntries + led.shortEntries, closed:led.longClosed + led.shortClosed, longs:led.longs, shorts:led.shorts})});
+    const led = shslLedger(bars, nc, base.ents, {pip, tpPips:+p.tp > 0 ? +p.tp : 10, sp:spPips * pip, reverse:p.mode === '逆張り決済', basket:p.tpMode !== 'ポジションごと', tol:Math.pow(10, -dg) * 1e-6, chartSec});
+    fin = Object.assign({}, base.out, {state:Object.assign({}, base.out.state, {pip, sp:spPips * pip, entries:led.longEntries + led.shortEntries, closed:led.longClosed + led.shortClosed, longs:led.longs, shorts:led.shorts, baskets:led.baskets})});
     if (p.table !== '非表示') fin.panel = shslTable(bars, p, led, {pip, kind, spPips, spAuto:spIn < 0, useChartTf});
     base.res.set(sk, fin); if (base.res.size > 8) base.res.delete(base.res.keys().next().value);
   }
@@ -711,10 +713,11 @@ function shslSignals(bars, p, ctx, H, e){
 // 第2段：集計（独立ポジションの台帳）。買いと売りは別の台帳で、両建て・積み増しあり。o.sp＝スプレッドの価格幅
 //   買い：Ask（足の価格＋sp）で入り、足の高値（Bid）が 建値＋利確幅 に届いたら利確。売り：Bid で入り、足の安値＋sp（Ask）が 建値−利確幅 に届いたら利確
 function shslLedger(bars, nc, ents, o){
-  const {pip, tpPips, sp, reverse, tol, chartSec} = o, tpDist = tpPips * pip;
+  const {pip, tpPips, sp, reverse, basket, tol, chartSec} = o, tpDist = tpPips * pip;
   const longs = [], shorts = [];   // 買い：建値の高い順（末尾が一番安い）、売り：安い順（末尾が一番高い）＝末尾が利確に一番近い
   let longEntries = 0, shortEntries = 0, longClosed = 0, shortClosed = 0, longRev = 0, shortRev = 0, longRevPnl = 0, shortRevPnl = 0, longSum = 0, shortSum = 0;
   let maxLong = 0, maxShort = 0, maxTotal = 0, minLongF = 0, minShortF = 0, minTotalF = 0, endT = null, firstTradeT = null, lastClose = null, statBars = 0;
+  let longTp = 0, shortTp = 0, baskets = 0;   // 利確の損益（pips）、全決済の回数
   const addPos = (arr, px, long)=>{
     let lo = 0, hi = arr.length;
     while (lo < hi){ const mid = (lo + hi) >> 1; if (long ? arr[mid] > px : arr[mid] < px) lo = mid + 1; else hi = mid; }
@@ -745,16 +748,30 @@ function shslLedger(bars, nc, ents, o){
       enter(en.d, en.px);
       maxLong = Math.max(maxLong, longs.length); maxShort = Math.max(maxShort, shorts.length); maxTotal = Math.max(maxTotal, longs.length + shorts.length);
     }
-    const [le, ls] = takeProfit(longs, true, b.h, b.l), [se, ss] = takeProfit(shorts, false, b.h, b.l);
-    longClosed += le; shortClosed += se; longSum -= ls; shortSum -= ss;
-    if (!longs.length) longSum = 0; if (!shorts.length) shortSum = 0;
+    if (basket){
+      // 合計で全決済：含み損益の合計は価格の一次式 F(x)＝(買いの数−売りの数)×x＋定数（x＝Bid）。買いが多ければ高値、売りが多ければ安値で最大
+      const nL = longs.length, nS = shorts.length;
+      if (nL + nS){
+        const k = nL - nS, c0 = shortSum - longSum - nS * sp, best = k > 0 ? k * b.h + c0 : k < 0 ? k * b.l + c0 : c0;
+        if (best + tol >= tpDist){
+          const x = k !== 0 ? (tpDist - c0) / k : b.c;   // ちょうど利確幅になる価格で決済したとみなす（窓があっても利確幅どおり。Pine の考え方と同じ）
+          longTp += (nL * x - longSum) / pip; shortTp += (shortSum - nS * (x + sp)) / pip;
+          longClosed += nL; shortClosed += nS; baskets++;
+          longs.length = 0; shorts.length = 0; longSum = 0; shortSum = 0;
+        }
+      }
+    } else {
+      const [le, ls] = takeProfit(longs, true, b.h, b.l), [se, ss] = takeProfit(shorts, false, b.h, b.l);
+      longClosed += le; shortClosed += se; longSum -= ls; shortSum -= ss; longTp += le * tpPips; shortTp += se * tpPips;
+      if (!longs.length) longSum = 0; if (!shorts.length) shortSum = 0;
+    }
     if (en && !en.early){ if (firstTradeT == null) firstTradeT = endT; enter(en.d, en.px); }   // チャートの足で反発：その足の終値で入る
     maxLong = Math.max(maxLong, longs.length); maxShort = Math.max(maxShort, shorts.length); maxTotal = Math.max(maxTotal, longs.length + shorts.length);
     const lF = floatL(b.c), sF = floatS(b.c);
     minLongF = Math.min(minLongF, lF); minShortF = Math.min(minShortF, sF); minTotalF = Math.min(minTotalF, lF + sF);
   }
   return {longs, shorts, longEntries, shortEntries, longClosed, shortClosed, longRev, shortRev, longRevPnl, shortRevPnl, maxLong, maxShort, maxTotal, minLongF, minShortF, minTotalF,
-    endT, firstTradeT, lastClose, statBars, tpPips, sp, reverse};
+    endT, firstTradeT, lastClose, statBars, tpPips, sp, reverse, basket, longTp, shortTp, baskets};
 }
 // 集計の表（右上）
 function shslTable(bars, p, L, o){
@@ -767,17 +784,18 @@ function shslTable(bars, p, L, o){
   const fD = t=>{ if (t == null) return '―'; const d = new Date((t - G.serverOffset + JST) * 1000); return `${d.getUTCFullYear()}/${p2(d.getUTCMonth() + 1)}/${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
   const gross = (arr, long)=>{ let g = 0, l = 0; if (lastClose != null) for (const e of arr){ const v = (long ? lastClose - e : e - (lastClose + sp)) / pip; g += Math.max(0, v); l += Math.min(0, v); } return [g, l]; };
   const lO = longs.length, sO = shorts.length, allE = longEntries + shortEntries, allC = longClosed + shortClosed, allR = longRev + shortRev;
-  const lTP = longClosed * tpPips, sTP = shortClosed * tpPips, lReal = lTP + longRevPnl, sReal = sTP + shortRevPnl;
+  const lTP = L.longTp, sTP = L.shortTp, lReal = lTP + longRevPnl, sReal = sTP + shortRevPnl;
   const [lG, lL] = gross(longs, true), [sG, sL] = gross(shorts, false), lN = lG + lL, sN = sG + sL;
   const row = (t, a, b, c)=>({c:[t, a, b, c], col:[mu, fg, fg, fg]}), pr = (t, a, b)=>({c:[t, fP(a), fP(b), fP(a + b)], col:[mu, fC(a), fC(b), fC(a + b)]});
   return {grid:true, rows:[
-    {span:`ZONE反発集計 | ${L.reverse ? '逆張り決済' : '両建て保持'} | TP ${+tpPips.toFixed(2)} pips`, color:fg, head:true},
+    {span:`ZONE反発集計 | ${L.reverse ? '逆張り決済' : '両建て保持'} | ` + (L.basket ? `合計 ${+tpPips.toFixed(2)} pips で全決済` : `TP ${+tpPips.toFixed(2)} pips`), color:fg, head:true},
     {span:`開始 ${fD(bars[0].t)}  ～  ${fD(L.endT)} (JST)`, color:mu},
     {span:`1pip = ${+pip.toFixed(8)}  (${kind})  |  ${L.statBars}本` + (useChartTf ? '' : `  |  計算足 ${p.src}`), color:mu},
     {span:`初回エントリー ${fD(L.firstTradeT)}`, color:mu},
     {c:['項目', '買い', '売り', '合計'], col:[fg, fg, fg, fg], head:true},
     row('エントリー', longEntries, shortEntries, allE),
     row('TP利確件数', longClosed, shortClosed, allC),
+    ...(L.basket ? [row('全決済の回数', '', '', L.baskets)] : []),
     row('逆張り決済件数', longRev, shortRev, allR),
     row('総決済件数', longClosed + longRev, shortClosed + shortRev, allC + allR),
     row('保有中', lO, sO, lO + sO),
@@ -1116,6 +1134,7 @@ const INDICATORS = [
       {key:'reb', label:'反発マーカー', value:'表示', options:['表示', '非表示']},
       {key:'touchMode', label:'接触の描画回数', value:'初回のみ', options:['初回のみ', '反発前のすべて', 'すべて']},
       {key:'tp', label:'利確幅(pips)', value:10},
+      {key:'tpMode', label:'利確の方法', value:'合計で全決済', options:['合計で全決済', 'ポジションごと']},
       {key:'sp', label:'スプレッド(pips)：-1＝今の値／0＝なし', value:-1, signed:true},
       {key:'mode', label:'決済モード', value:'両建て保持', options:['両建て保持', '逆張り決済']},
       {key:'table', label:'集計の表', value:'表示', options:['表示', '非表示']},
