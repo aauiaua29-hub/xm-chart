@@ -80,8 +80,9 @@
   .ipan td+td{text-align:right;padding-left:12px}
   .indpan.sm .ipan{font-size:9px;line-height:1.35}
   .ipan.grid td+td{padding-left:8px} .ipan.grid tr.sp td{text-align:left;white-space:normal} .ipan.grid tr.hd td{background:rgba(52,71,93,.85);font-weight:600}
-  .ipan.grid tr:not(.sp) td:last-child{background:rgba(43,59,78,.6)}
-  .indpan.sm .ipan.grid{max-width:230px} .indpan.sm .ipan.grid tr:not(.sp) td:nth-child(2),.indpan.sm .ipan.grid tr:not(.sp) td:nth-child(3){display:none}   /* 狭い画面は「合計」だけ */
+  .ipan.grid.hm tr:not(.sp) td:last-child{background:rgba(43,59,78,.6)}
+  .indpan.sm .ipan.grid.hm{max-width:230px} .indpan.sm .ipan.grid.hm tr:not(.sp) td:nth-child(2),.indpan.sm .ipan.grid.hm tr:not(.sp) td:nth-child(3){display:none}   /* 狭い画面は「合計」だけ */
+  .indpan.sm .ipan.grid td+td{padding-left:5px}
   .ichip{background:rgba(15,17,21,.82);border:1px solid rgba(128,128,128,.35);border-radius:6px;padding:2px 6px;font-size:10px;font-weight:700;color:#ffb74d;cursor:pointer;user-select:none;-webkit-user-select:none}
   .ichip.off{color:#6b7280;text-decoration:line-through}
   .rcim td.val .ar{display:inline-block;width:8px;text-align:center;font-weight:700;margin-left:1px}
@@ -677,6 +678,7 @@ function shslSignals(bars, p, ctx, H, e){
       pushSource(H[k]);
     }
   }
+  if (e.hook) e.hook.afterWarm(swings);
   // ---- 確定したチャートの足を古い順に ----
   for (let i = 0; i < nc; i++){
     const b = bars[i];
@@ -688,6 +690,7 @@ function shslSignals(bars, p, ctx, H, e){
     if (!evalBefore) [, reb, evDir] = processEvent(zT, dir, zTop, zBot, b.t, b.h, b.l, b.c, false, true, {i});   // 上位足のZONEを、更新したあとチャートの足で判定
     // エントリーのサイン（集計は shslLedger で）。early：上位足で反発を判断 → 直前の上位足の終値で入り、利確はこの足から見る
     if (reb && evDir !== 0){ const early = onSource && !useChartTf; ents.push({i, d:evDir, early, px: early ? s.c : b.c, ft: early ? s.t + srcSec : b.t + chartSec}); }
+    if (e.hook) e.hook.bar(i, s, newSrc, {lastType, swings, times, Hi, Lo, dir});   // この足の最後に（Pine の Wave A/B の位置）
   }
 
   // ---- 描画 ----
@@ -803,7 +806,7 @@ function shslTable(bars, p, L, o){
   const fM = v=>{ const r = Math.round(v * k); return (r > 0 ? '+' : '') + r.toLocaleString('en-US'); };
   const mr = (t, a, b)=>({c:[t, fM(a), fM(b), fM(a + b)], col:[mu, fC(a), fC(b), fC(a + b)]});
   const money = L.perPx > 0, how = L.tpKind === 'money' ? `合計 ${(+L.tpMoney).toLocaleString('en-US')}${cur} で全決済` : L.tpKind === 'pips' ? `合計 ${+tpPips.toFixed(2)} pips で全決済` : `TP ${+tpPips.toFixed(2)} pips`;
-  return {grid:true, rows:[
+  return {grid:true, hideMid:true, rows:[
     {span:`ZONE反発集計 | ${L.reverse ? '逆張り決済' : '両建て保持'} | ${how}`, color:fg, head:true},
     {span:`開始 ${fD(bars[0].t)}  ～  ${fD(L.endT)} (JST)`, color:mu},
     {span:`1pip = ${+pip.toFixed(8)}  (${kind})  |  ${L.statBars}本` + (useChartTf ? '' : `  |  計算足 ${p.src}`), color:mu},
@@ -830,6 +833,297 @@ function shslTable(bars, p, L, o){
     {c:['含み損益最低値', fP(L.minLongF), fP(L.minShortF), fP(L.minTotalF)], col:[mu, fC(L.minLongF), fC(L.minShortF), fC(L.minTotalF)]},
     {span:'TP損益 + 逆張り決済損益 + 含み損益 = 総損益  |  ' + (spPips > 0 ? `スプレッド込み（${spAuto ? '今の値 ' : ''}${spPips}pips を全期間に適用）` : 'コストなし') + (money ? '・スワップなし' : ''), color:mu},
   ]};
+}
+
+/* =====================================================================
+ *  SH / SL + Dow + ZONE + Wave A/B v0.6（TradingView の Pine Script を移植）
+ *  ---------------------------------------------------------------------
+ *  SH/SL・ダウ・ZONE・接触/反発は v0.5 と同じ（shslSignals）。そこに「波の強弱 A / B」を足したもの。
+ *  ・A＝推進（直前のSL→SH、または SH→SL）、B＝そのあとの調整。計算足のSH/SLが確定（右3本）した足で波を作り、
+ *    緑の点線（Aの終点）を先にヒゲで超えれば成功、赤の点線（Aの起点）を先に超えれば失敗。同じ足で両方なら「同時」で集計外
+ *  ・A優位＝計算足のER（純幅÷累積移動幅）が A≧B、下位足のERが A＞B、調整率＜時間比（＝平均速度が A＞B）のすべて
+ *  ・B減速＝前の区間がB方向で、直近の速度と符号付きERが前の区間より低い（各 abWindow 本）
+ *  ・両方そろうと候補（ABの印。表示中の波で1回）。「内部波の縮小・拡大も必須」なら、B内部の調整幅の縮小と反発幅の拡大も要る
+ *  ・成功率：決着した波を 方向×調整率の帯×時間区分（基準）と、さらに候補成立の有無（条件）で数える。Brier＝(率−成否)²の平均
+ *  Pine と違う点：
+ *  ・確定した足だけで計算。読み込んだ足（最大 MAX_BARS 本）の分だけなので、成功率の件数は TradingView より少ない
+ *  ・計算時間足が上位足のとき、チャートより前の上位足でダウ・ZONE・SH/SLを先に作っておく（その分の波は足が足りず集計外）
+ *  ・データウィンドウ専用の値（ATRで割った速度など）は出さない。パネルの位置・文字の大きさ・色は固定。時刻は日本時間
+ * ===================================================================== */
+const SHSLAB_TFL = {M1:'1m', M5:'5m', M15:'15m', M30:'30m', H1:'1H', H4:'4H', D1:'1D'};
+const shslabCache = new Map();
+
+// Wave A/B の本体。確定したチャートの足ごとに bar() を呼ぶ（shslSignals の差し込み口から）
+function shslabMake(bars, nc, o){
+  const {srcSec, chartSec, useChartTf, H, p} = o;
+  const NA = NaN, na = v=>v == null || Number.isNaN(v);
+  const div = (x, y)=>!na(y) && y > 0 ? x / y : NA;
+  const enabled = p.ab !== 'しない', aligned = srcSec % chartSec === 0;
+  const W = Math.max(2, Math.min(60, Math.round(+p.abWindow) || 10)), strict = p.abStrict === 'する', minN = Math.max(1, Math.min(500, Math.round(+p.abMin) || 10));
+  const width0 = [5, 10, 20, 25].includes(+p.abWidth) ? +p.abWidth : 10, timeSplit = p.abTimeSplit !== 'しない', preview = p.abPreview === 'する', view = p.abView || '最新';
+  const CAP = 4500;
+  // ---- 足ごとの値（Pine の系列） ----
+  const bucket = new Array(nc), PH = new Array(nc), PL = new Array(nc), cum = new Array(nc);
+  let hp = 0;
+  for (let i = 0; i < nc; i++){
+    const b = bars[i], t = b.t;
+    if (useChartTf || !H) bucket[i] = useChartTf ? t : Math.floor(t / srcSec) * srcSec;
+    else { while (hp + 1 < H.length && H[hp + 1].t <= t) hp++; bucket[i] = H[hp].t <= t && H[hp].t + srcSec > t ? H[hp].t : Math.floor(t / srcSec) * srcSec; }
+    let ph = i >= 6, pl = i >= 6;
+    if (i >= 6){ const h3 = bars[i - 3].h, l3 = bars[i - 3].l; for (const k of [0, 1, 2, 4, 5, 6]){ if (!(h3 > bars[i - k].h)) ph = false; if (!(l3 < bars[i - k].l)) pl = false; } }
+    PH[i] = ph; PL[i] = pl;
+    cum[i] = i === 0 ? 0 : cum[i - 1] + Math.abs(b.c - bars[i - 1].c);
+  }
+  const cl = k=>k >= 0 ? bars[k].c : NA;
+  // ---- 状態（Pine の var） ----
+  const total = new Array(240).fill(0), won = new Array(240).fill(0), live = [], sigs = [];
+  let trial = null, resolved = 0, lastHit = 0, lastDir = 0, lastWhen = null, ambiguous = 0, skipped = 0, tooSoon = 0, brierN = 0, sq0 = 0, sq1 = 0;
+  let focus = null, isTrial = false, prevLastTime = null, cur = 0;   // cur＝今の足の番号（bar_index）
+  let recent = NA, prior = NA, recentER = NA, priorER = NA;
+
+  const start = (d, j, price)=>({d, firstBar:cur - j, firstTime:bars[cur - j].t, origin:price, prev:price, bucket:bucket[cur - j], coarsePrev:price, dist:0, coarseDist:0, along:0, peak:0, adverse:0,
+    recordMove:0, recordAt:0, recordSpeed:NA, records:0, rejects:0, legSide:-1, legPrice:price, anchor:price, prevDrive:NA, drive:NA, prevCounter:NA, counter:NA, legAt:0, anchorAt:0, driveV:NA, counterV:NA,
+    firstBucket:bucket[cur - j]});
+  // 直近2波の同方向・逆方向の値幅を別々に記録（形成中の脚は含めない）
+  const leg = (q, j, elapsed)=>{
+    const ph = PH[cur - j], pl = PL[cur - j];
+    const s = ph && pl ? -q.legSide : ph ? q.d : pl ? -q.d : 0;
+    if (s !== 0 && elapsed > 3){
+      const x = s * q.d === 1 ? bars[cur - j - 3].h : bars[cur - j - 3].l, atBar = elapsed - 3, turn = s !== q.legSide;
+      if (turn || (x - q.legPrice) * s * q.d > 0){
+        if (turn){ q.anchor = q.legPrice; q.anchorAt = q.legAt; if (s === 1) q.prevDrive = q.drive; else q.prevCounter = q.counter; }
+        q.legPrice = x; q.legAt = atBar; q.legSide = s;
+        const span = Math.max(0, (x - q.anchor) * s * q.d), v = div(span, atBar - q.anchorAt);
+        if (s === 1){ q.drive = span; q.driveV = v; } else { q.counter = span; q.counterV = v; }
+      }
+    }
+  };
+  // 終値の経路を1本進める。Aの最後の点だけは極値そのもの（その足の終値はBに入れる）
+  const step = (q, j, x, endA)=>{
+    const k = cur - j, elapsed = k - q.firstBar;
+    if (q.bucket !== bucket[k]){ q.coarseDist += Math.abs(q.prev - q.coarsePrev); q.coarsePrev = q.prev; q.bucket = bucket[k]; }
+    const delta = (x - q.prev) * q.d;
+    q.dist += Math.abs(delta); q.along += Math.max(delta, 0); q.prev = x;
+    const net = (x - q.origin) * q.d;
+    q.peak = Math.max(q.peak, net); q.adverse = Math.max(q.adverse, q.peak - net);
+    if (elapsed > 0){
+      const advance = ((q.d === 1 ? bars[k].h : bars[k].l) - q.origin) * q.d;
+      if (advance > q.recordMove){
+        q.recordSpeed = (advance - q.recordMove) / (elapsed - q.recordAt); q.records++;
+        if (net < q.recordMove && !endA) q.rejects++;
+        q.recordAt = elapsed; q.recordMove = advance;
+      }
+      leg(q, j, elapsed);
+    }
+  };
+  const coarse = q=>div(Math.abs(q.prev - q.origin), q.coarseDist + Math.abs(q.prev - q.coarsePrev));
+  // 1＝成功、-1＝失敗、2＝同じ足で両方。境界と同じ値のヒゲは超えたことにしない
+  const hit = (d, x0, x1, h, l)=>{ const win = d === 1 ? h > x1 : l < x1, loss = d === 1 ? l < x0 : h > x0; return win && loss ? 2 : win ? 1 : loss ? -1 : 0; };
+  // 波を作る。理由 1＝足が足りない/価格が合わない、2＝気づいた時点で決着済み、3＝幅がおかしい
+  const build = (d, t0, x0, t1, x1)=>{
+    const width = d * (x1 - x0); let ia = null, ib = null;
+    if (!(width > 0 && t0 < t1)) return [null, 3];
+    for (let j = 0; j <= Math.min(cur, CAP); j++){
+      const k = cur - j;
+      if (bucket[k] < t0) break;
+      if (bucket[k] === t1 && (d === 1 ? bars[k].h : bars[k].l) === x1) ib = j;
+      if (bucket[k] === t0 && (d === 1 ? bars[k].l : bars[k].h) === x0) ia = j;
+    }
+    if (ia == null || ib == null || ia <= ib || ia === CAP) return [null, 1];
+    for (let j = 0; j <= ib; j++) if (hit(d, x0, x1, bars[cur - j].h, bars[cur - j].l) !== 0) return [null, 2];   // 右3本を待つ間に超えていたら、あとから成功にしない
+    const pa = start(d, ia, x0), pb = start(-d, ib, x1);
+    for (let j = ia; j >= ib; j--) step(pa, j, j === ib ? x1 : bars[cur - j].c, j === ib);
+    for (let j = ib; j >= 0; j--) step(pb, j, bars[cur - j].c, false);
+    return [{d, a:pa, b:pb, width, barsA:ia - ib, seen:[], fired:false, tested:false, pBase:NA, pGroup:NA}, 0];
+  };
+  const rate = key=>total[key] >= minN ? won[key] / total[key] : NA;
+  const sample = (w, key)=>{ if (!w.seen.includes(key)) w.seen.push(key); };
+  const klass = w=>{
+    const pa = w.a, pb = w.b, barsB = cur - pb.firstBar, depth = (pb.origin - pb.prev) * w.d / w.width, timeRatio = div(barsB, w.barsA);
+    const erA = div(w.width, pa.dist), erB = div(depth * w.width, pb.dist), ca = coarse(pa), cb = coarse(pb);
+    const ready = barsB > 0 && !na(erA) && !na(erB) && !na(ca) && !na(cb);
+    const weak = ready && erA > erB && ca >= cb && depth < timeRatio;
+    const slow = barsB >= 2 * W && prior * w.d > 0 && (prior - recent) * w.d > 0 && (priorER - recentER) * w.d > 0;
+    const diverge = pb.drive > 0 && pb.prevCounter > 0 && pb.drive < pb.prevDrive && pb.counter > pb.prevCounter;
+    const match = weak && slow && (!strict || diverge);
+    const band = Math.max(0, Math.min(Math.trunc(100 / width0) - 1, Math.trunc(Math.floor(100 * depth / width0))));
+    const key = 3 * (band + (w.d === -1 ? 20 : 0) + (timeSplit && barsB > w.barsA ? 40 : 0));
+    return {key, skey:key + (match ? 1 : 2), weak, slow, diverge, match};
+  };
+  const visible = (d, dow)=>view === '最新' || (view === '押し目' && d === 1) || (view === '戻り売り' && d === -1) || (view === 'ダウと同方向' && d === dow);
+
+  return {
+    afterWarm(swings){ prevLastTime = swings.length ? swings[swings.length - 1].t : null; },   // 先に作った分で波を作らない
+    bar(i, s, newSrc, st){
+      cur = i;
+      const b = bars[i], sw = st.swings, last = sw.length ? sw[sw.length - 1] : null, org = sw.length >= 2 ? sw[sw.length - 2] : null, lastType = st.lastType;
+      const lastTime = last ? last.t : null, lastPrice = last ? last.p : NA;
+      const newEnd = newSrc && org != null && (prevLastTime == null || lastTime !== prevLastTime);
+      prevLastTime = lastTime;
+      // 連続する2つの窓。B方向が正、A方向へ反転すると負
+      recent = (cl(i - W) - b.c) / W; prior = (cl(i - 2 * W) - cl(i - W)) / W;
+      recentER = i - W >= 0 ? div(cl(i - W) - b.c, cum[i] - cum[i - W]) : NA;
+      priorER = i - 2 * W >= 0 ? div(cl(i - 2 * W) - cl(i - W), cum[i - W] - cum[i - 2 * W]) : NA;
+      if (!(enabled && aligned)) return;
+      focus = null; isTrial = false;
+      let outcome = 0;
+      // 古い波も、境界に届くまで追い続ける
+      for (let k = live.length - 1; k >= 0; k--){
+        const w = live[k], h = hit(w.d, w.a.origin, w.b.origin, b.h, b.l);
+        if (h === 0){ step(w.b, 0, b.c, false); continue; }
+        if (outcome === 0){ lastHit = h; lastDir = w.d; lastWhen = b.t + chartSec; }
+        outcome = h;
+        if (h === 2) ambiguous++;
+        else {
+          resolved++;
+          for (const key of w.seen){ total[key]++; if (h === 1) won[key]++; }
+          if (w.tested){ const y = h === 1 ? 1 : 0; sq0 += Math.pow(w.pBase - y, 2); sq1 += Math.pow(w.pGroup - y, 2); brierN++; }
+        }
+        live.splice(k, 1);
+      }
+      if (newEnd){
+        const [fresh, why] = build(lastType, org.t, org.p, lastTime, lastPrice);
+        if (fresh){ if (live.length >= 32){ live.shift(); skipped++; } live.push(fresh); }
+        else if (why === 2) tooSoon++; else skipped++;
+      }
+      // 暫定波：計算足が確定するたびに左3本と比べる。右側に同じ値が出ても無効
+      if (preview){
+        if (trial){
+          const broken = trial.d === 1 ? b.h >= trial.b.origin || b.l < trial.a.origin : b.l <= trial.b.origin || b.h > trial.a.origin;
+          if (broken || newEnd) trial = null; else step(trial.b, 0, b.c, false);
+        }
+        if (newSrc && lastType !== 0 && st.times.length >= 4){
+          const z = st.times.length - 1;
+          if (trial && st.times[z - 3] >= trial.b.firstBucket) trial = null;
+          let leftOK = true;
+          for (let k = 1; k <= 3; k++) leftOK = leftOK && (lastType === -1 ? s.h > st.Hi[z - k] : s.l < st.Lo[z - k]);
+          if (leftOK && s.t > lastTime){
+            const [tr] = build(-lastType, lastTime, lastPrice, s.t, lastType === -1 ? s.h : s.l);
+            if (tr){
+              let tied = false;
+              for (let j = 0; j <= i - tr.b.firstBar; j++){
+                if (i - j > tr.b.firstBar && (tr.d === 1 ? bars[i - j].h >= tr.b.origin : bars[i - j].l <= tr.b.origin)){
+                  if (bucket[i - j] > s.t){ tied = true; break; }   // 同じ計算足の中の同値はよい。右側の計算足との同値はだめ
+                }
+              }
+              if (!tied) trial = tr;
+            }
+          }
+        }
+      }
+      for (const w of live){
+        const c = klass(w);
+        sample(w, c.key); sample(w, c.skey);
+        // 同じ波の評価は、両方の件数がそろった最初の1時点だけ（決着まで率を固定）
+        if (!w.tested && total[c.skey] >= minN && total[c.key] >= minN){ w.pBase = rate(c.key); w.pGroup = rate(c.skey); w.tested = true; }
+        if (visible(w.d, st.dir)) focus = w;
+      }
+      if (preview && trial && visible(trial.d, st.dir)){ focus = trial; isTrial = true; }
+      if (focus && !isTrial){ const c = klass(focus); if (c.match && !focus.fired){ focus.fired = true; sigs.push({i, d:focus.d}); } }
+    },
+    // 最後の確定足の時点の表・線・印
+    finish(out, ctx, tf, srcTf, n){
+      const dg = ctx && ctx.digits != null ? ctx.digits : 5, tick = Math.pow(10, -dg), minutes = chartSec / 60, mtick = minutes * tick;
+      const ink = '#E6ECF6', dim = '#AFC0D6', good = '#62E6C1', warn = '#FFC46C';
+      const num = v=>na(v) ? '—' : String(+(+v).toFixed(2)), pct = v=>na(v) ? '—' : (100 * v).toFixed(1) + '%', price = v=>na(v) ? '—' : (+v).toFixed(dg), ratio = v=>na(v) ? '—' : num(v) + '倍';
+      const stats = key=>(total[key] >= minN ? pct(rate(key)) : '集計中') + '  ' + won[key] + '/' + total[key];
+      const p2 = x=>String(x).padStart(2, '0');
+      const fT = t=>{ if (t == null) return '—'; const d = new Date((t - G.serverOffset + JST) * 1000); return `${p2(d.getUTCMonth() + 1)}/${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
+      const has = !!focus, cap = (SHSLAB_TFL[srcTf] || srcTf) + ' / ' + (SHSLAB_TFL[tf] || tf);
+      const summary = resolved + '件決着', excluded = '同時 ' + ambiguous + '  除外 ' + (tooSoon + skipped);
+      const st = {enabled, aligned, has, isTrial, resolved, ambiguous, tooSoon, skipped, brierN, sq0, sq1, live:live.length, lastHit, lastDir, lastWhen, total:total.slice(), won:won.slice(), sigs:sigs.map(x=>({t:bars[x.i].t, d:x.d}))};
+      if (p.abMarks !== '非表示') for (const x of sigs) out.labels.push({index:x.i, position: x.d === 1 ? 'below' : 'above', color: x.d === 1 ? '#1BBE93' : '#F26870', text: x.d === 1 ? '▲AB' : '▼AB'});
+      if (!enabled){ out.state.ab = st; return; }
+      const rows = [], row = (t, a, b, inkB, head)=>rows.push({c:[t, a, b], col:[head ? ink : dim, ink, inkB || ink], head:!!head});
+      cur = nc - 1;
+      if (!has){
+        row('WAVE   A / B', cap, '待機中', warn, true);
+        row('分析対象', view, !aligned ? '時間足比を整数に' : '対象波なし', ink);
+        row('両方向集計', summary, excluded, dim);
+        row('計算足 / チャート', SHSLAB_TFL[srcTf] || srcTf, SHSLAB_TFL[tf] || tf, ink);
+        row('右3本', preview ? '暫定も表示' : '確定のみ', '未決 ' + live.length, dim);
+        if (lastHit !== 0){
+          row('直近の決着', lastDir === 1 ? '押し目' : '戻り売り', lastHit === 2 ? '順序不明' : lastHit === 1 ? '成功' : '失敗', lastHit === 1 ? good : warn, true);
+          row('決着の時刻', fT(lastWhen), '日本時間', dim);
+        }
+      } else {
+        const d = focus.d, aa = focus.a, bb = focus.b, age = cur - bb.firstBar, lenA = focus.barsA, distA = focus.width, distB = (bb.origin - bb.prev) * d;
+        const depth = div(distB, distA), TR = div(age, lenA), Ea = div(distA, aa.dist), Eb = div(distB, bb.dist), Ha = coarse(aa), Hb = coarse(bb);
+        const Va = div(distA, lenA * mtick), Vb = div(distB, age * mtick), Vr = div(Vb, Va);
+        const oldV = age >= 2 * W ? prior * d / mtick : NA, newV = age >= 2 * W ? recent * d / mtick : NA;
+        const shrink = div(bb.drive, bb.prevDrive), expand = div(bb.counter, bb.prevCounter);
+        const c = klass(focus), detail = p.abLayout !== '簡易';
+        const raw0 = isTrial ? NA : rate(c.key), raw1 = isTrial ? NA : rate(c.skey);
+        Object.assign(st, {d, aOrigin:aa.origin, bOrigin:bb.origin, lenA, age, depth, TR, Ha, Hb, Ea, Eb, Va, Vb, Vr, oldV, newV, shrink, expand, weak:c.weak, slow:c.slow, diverge:c.diverge, match:c.match, key:c.key, skey:c.skey,
+          aAlong:div(aa.along, aa.dist), bAlong:div(bb.along, bb.dist), aAdv:div(aa.adverse, distA), bAdv:div(bb.adverse, distB), aRec:aa.recordSpeed / mtick, bRec:bb.recordSpeed / mtick,
+          aRej:div(aa.rejects, aa.records), bRej:div(bb.rejects, bb.records), sinceRec:age - bb.recordAt, raw0, raw1, distA, distB});
+        row('WAVE   ' + cap, d === 1 ? '押し目' : '戻り売り', isTrial ? '暫定・集計外' : c.match ? '候補成立' : '観察中', isTrial ? warn : c.match ? good : ink, true);
+        row('境界', '成功 ' + price(bb.origin), '失敗 ' + price(aa.origin), warn);
+        row('値幅 / 時間', '調整 ' + pct(depth), 'B/A ' + ratio(TR), ink);
+        row('区間', 'A  推進', 'B  調整', ink, true);
+        if (detail){ row('値幅  tick', num(distA / tick), num(distB / tick), ink); row('取引時間  分', num(lenA * minutes), num(age * minutes), ink); }
+        row('ER  計算足 ' + (SHSLAB_TFL[srcTf] || srcTf), pct(Ha), pct(Hb), Ha >= Hb ? good : ink);
+        row('ER  下位足 ' + (SHSLAB_TFL[tf] || tf), pct(Ea), pct(Eb), Ea > Eb ? good : ink);
+        row('速度  tick/分', num(Va), num(Vb), Vr < 1 ? good : ink);
+        if (detail){
+          row('各波の順方向比率', pct(st.aAlong), pct(st.bAlong), ink);
+          row('最大逆行 / 純幅', pct(st.aAdv), pct(st.bAdv), ink);
+          row('極値更新  tick/分', num(st.aRec), num(st.bRec), ink);
+          row('更新後の終値回帰', pct(st.aRej), pct(st.bRej), ink);
+        }
+        row('Bの内部', c.weak ? 'A優位' : '優位未確認', c.slow ? 'B減速' : age < W * 2 ? '本数不足' : '減速未確認', c.slow ? good : dim, true);
+        row('B速度  各' + W + '本', '前 ' + num(oldV), '直近 ' + num(newV), c.slow ? good : ink);
+        row('直近波 / 前波', '調整 ' + ratio(shrink), '反発 ' + ratio(expand), c.diverge ? good : ink);
+        if (detail) row('B極値から', (age - bb.recordAt) + '本', c.diverge ? '縮小・拡大' : '構造未確認', c.diverge ? good : dim);
+        const lowerBand = Math.trunc(c.key / 3) % 20 * width0, tm = !timeSplit ? '全時間' : TR <= 1 ? 'B≦A' : 'B>A';
+        row('過去の成功率', lowerBand + '–' + (lowerBand + width0) + '%  ' + tm, '成功 / 決着', ink, true);
+        if (!isTrial){
+          row('同方向・同帯', '基準', stats(c.key), ink);
+          row(c.match ? '候補成立時' : '候補未成立時', na(raw1) ? '最低' + minN + '件' : num((raw1 - raw0) * 100) + 'pt', stats(c.skey), raw1 > raw0 ? good : ink);
+        } else row('暫定波', '右3本待ち', '集計・通知なし', warn);
+        if (detail){
+          row('両方向集計', summary, excluded, dim);
+          row('Brier  ' + brierN + '件', '基準 ' + (brierN > 0 ? (sq0 / brierN).toFixed(3) : '—'), '条件 ' + (brierN > 0 ? (sq1 / brierN).toFixed(3) : '—'), dim);
+        }
+        // Aは実線、Bは破線。成功（緑）・失敗（赤）の境界は点線で右へ
+        if (p.abDraw !== '非表示'){
+          out.shapes.segs.push({i1:aa.firstBar, i2:bb.firstBar, price:aa.origin, price2:bb.origin, color: isTrial ? warn : '#489BFF', width:2});
+          out.shapes.segs.push({i1:bb.firstBar, i2:cur, price:bb.origin, price2:bb.prev, color:'#FFB54E', width:2, dash:true});
+          out.shapes.segs.push({i1:bb.firstBar, i2:n - 1, ext:true, price:bb.origin, color:'#22BA90', width:1, dot:true});
+          out.shapes.segs.push({i1:aa.firstBar, i2:n - 1, ext:true, price:aa.origin, color:'#F06074', width:1, dot:true});
+        }
+      }
+      if (p.abLayout !== '非表示') out.panel = {grid:true, rows};
+      out.state.ab = st;
+    }
+  };
+}
+
+function shslabCompute(bars, p, ctx){
+  const out0 = {lines:[], labels:[], shapes:{boxes:[], segs:[]}};
+  const n = bars.length, tf = ctx && ctx.tf, chartSec = TF_SEC[tf] || 60;
+  const note = (t, c)=>{ out0.panel = {rows:[['SH/SL＋ダウ＋ZONE＋Wave A/B', t, '#E6ECF6', c || '#AFC0D6']]}; return out0; };
+  if (n < 3) return out0;
+  // 計算時間足：自動＝1分足では15分、ほかは今の足
+  const srcTf = p.src === '自動' || !p.src ? (tf === 'M1' ? 'M15' : tf) : p.src === '現在足' ? tf : (SHSL_TF[p.src] || tf), useChartTf = srcTf === tf, srcSec = TF_SEC[srcTf] || chartSec;
+  if (srcSec < chartSec) return note('計算時間足は、今の足と同じか上の足を選んでください', '#FF7979');
+  let H = null;
+  if (!useChartTf){
+    H = ctx && ctx.htf ? ctx.htf(srcTf) : null;
+    if (!H || !H.length) return note('計算時間足を読み込み中…');
+  }
+  const nc = n - 1;
+  let hp = 0;
+  const prevIdx = t=>{ while (hp + 1 < H.length && H[hp + 1].t <= t) hp++; if (H[hp].t > t) return -1; return H[hp].t + srcSec > t ? hp - 1 : hp; };
+  let ck = [ctx && ctx.sym, tf, JSON.stringify(p), bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc, G.serverOffset].join('|');
+  if (H){ const k = prevIdx(bars[nc - 1].t); ck += '|' + H[0].t + '|' + (k >= 0 ? H[k].t + ':' + H[k].c : '-'); hp = 0; }
+  const cid = [ctx && ctx.sym, tf, srcTf].join('|'), hit = shslabCache.get(cid);
+  if (hit && hit.key === ck) return hit.out;
+  const ab = shslabMake(bars, nc, {srcSec, chartSec, useChartTf, H, p});
+  const base = shslSignals(bars, p, ctx, H, {nc, srcTf, useChartTf, srcSec, chartSec, prevIdx, reset:()=>{ hp = 0; }, hook:ab});
+  ab.finish(base.out, ctx, tf, srcTf, n);
+  shslabCache.set(cid, {key:ck, out:base.out}); if (shslabCache.size > 12) shslabCache.delete(shslabCache.keys().next().value);
+  return base.out;
 }
 
 /* =====================================================================
@@ -1161,6 +1455,35 @@ const INDICATORS = [
       {key:'table', label:'集計の表', value:'表示', options:['表示', '非表示']},
     ],
     compute(bars, p, TA, ctx){ return shslCompute(bars, p, ctx); }
+  },
+
+  // SH / SL + Dow + ZONE + Wave A/B v0.6（Pine Script を移植。計算は shslabCompute）。右上の表はタップで隠せる
+  { id:'shslab', name:'SH/SL＋ダウ＋ZONE＋Wave A/B v0.6', pane:'main', defaultOn:false, chip:'A/B', chipPanel:true,
+    params:[
+      {key:'src', label:'計算時間足（自動＝1分足では15分、ほかは今の足）', value:'自動', options:['自動', '現在足', '5m', '15m', '30m', '1H', '4H', '1D']},
+      {key:'look', label:'ダウ計算範囲(本・50〜250)', value:77},
+      {key:'ab', label:'波の分析と集計', value:'する', options:['する', 'しない']},
+      {key:'abView', label:'表示対象', value:'最新', options:['最新', '押し目', '戻り売り', 'ダウと同方向']},
+      {key:'abPreview', label:'右3本待ちの暫定波を優先表示', value:'しない', options:['しない', 'する']},
+      {key:'abWindow', label:'減速比較の本数(2〜60)', value:10},
+      {key:'abStrict', label:'候補に内部波の縮小・拡大も必須', value:'しない', options:['しない', 'する']},
+      {key:'abMin', label:'成功率の最低標本数', value:10},
+      {key:'abWidth', label:'調整率の集計幅(%)', value:'10', options:['5', '10', '20', '25']},
+      {key:'abTimeSplit', label:'Bの所要本数がA以下かで分ける', value:'する', options:['する', 'しない']},
+      {key:'abLayout', label:'パネル', value:'詳細', options:['詳細', '簡易', '非表示']},
+      {key:'abDraw', label:'A・B区間と成功・失敗ライン', value:'表示', options:['表示', '非表示']},
+      {key:'abMarks', label:'候補マーカー(AB)', value:'表示', options:['表示', '非表示']},
+      {key:'swing', label:'SH/SL表示', value:'表示', options:['表示', '非表示']},
+      {key:'zz', label:'ZigZagライン', value:'表示', options:['表示', '非表示']},
+      {key:'dow', label:'ダウ高安', value:'表示', options:['表示', '非表示']},
+      {key:'prot', label:'押し安値/戻り高値', value:'表示', options:['表示', '非表示']},
+      {key:'zone', label:'ZONE', value:'表示', options:['表示', '非表示']},
+      {key:'evTf', label:'接触・反発判定の時間足', value:'チャート足', options:['チャート足', '計算時間足']},
+      {key:'touch', label:'接触マーカー', value:'表示', options:['表示', '非表示']},
+      {key:'reb', label:'反発マーカー', value:'表示', options:['表示', '非表示']},
+      {key:'touchMode', label:'接触の描画回数', value:'初回のみ', options:['初回のみ', '反発前のすべて', 'すべて']},
+    ],
+    compute(bars, p, TA, ctx){ return shslabCompute(bars, p, ctx); }
   },
 
   // ↓↓↓ ここに自作インジケーターを追加 ↓↓↓
@@ -5365,7 +5688,7 @@ class Panel {
       if (!P.rows){ h += `<div class="ichip${P.hidden ? ' off' : ''}" data-ind="${P.id}" title="${P.hidden ? 'タップで表示' : 'タップで隠す'}">${esc(P.chip || '')}</div>`; continue; }
       if (P.grid){   // 複数列の表（行：{c:[…], col:[色…], head} または {span:文字, color, head}）
         const nc = Math.max(...P.rows.map(r=>r.c ? r.c.length : 1));
-        h += `<table class="ipan grid"${P.chip ? ` data-ind="${P.id}" title="タップで隠す"` : ''}>` + P.rows.map(r=>r.span != null ?
+        h += `<table class="ipan grid${P.hideMid ? ' hm' : ''}"${P.chip ? ` data-ind="${P.id}" title="タップで隠す"` : ''}>` + P.rows.map(r=>r.span != null ?
           `<tr class="sp${r.head ? ' hd' : ''}"><td colspan="${nc}" style="color:${r.color || '#c9ced6'}">${esc(r.span)}</td></tr>` :
           `<tr${r.head ? ' class="hd"' : ''}>` + r.c.map((t, i)=>`<td style="color:${(r.col && r.col[i]) || '#fff'}">${esc(String(t))}</td>`).join('') + '</tr>').join('') + '</table>';
         continue;
@@ -5413,7 +5736,7 @@ class Panel {
       ctx.save(); ctx.font = `${small ? 10 : 11}px sans-serif`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
       for (const g of S.segs){
         const x1 = X(g.t1), x2 = g.ext ? W : X(g.t2), y = Y(g.price); if (x1 == null || x2 == null || y == null) continue;
-        ctx.strokeStyle = g.color; ctx.lineWidth = g.width || 1; ctx.setLineDash(g.dash ? [5, 4] : []);
+        ctx.strokeStyle = g.color; ctx.lineWidth = g.width || 1; ctx.setLineDash(g.dash ? [5, 4] : g.dot ? [2, 3] : []);
         if (g.price2 != null){ const y2 = Y(g.price2); if (y2 == null) continue; ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y2); ctx.stroke(); ctx.setLineDash([]); continue; }   // 斜めの線（ZigZag）
         ctx.beginPath(); ctx.moveTo(x1, Math.round(y) + .5); ctx.lineTo(Math.max(x2, x1 + 1), Math.round(y) + .5); ctx.stroke(); ctx.setLineDash([]);
         if (g.text){   // 線の右端の右に。画面の右端からはみ出すときは、右端に寄せて線の上に
