@@ -1045,7 +1045,8 @@ function w8Make(o){
         if (h === 1){ w.wins[base]++; w.wins[g]++; }
         w.settled++;
         // 検証用の記録：初回C・候補になった時点・決着（B先行＝win）
-        results.push({name:w.name, d:rec.d, t:rec.cT, c:rec.c, a:rec.a, b:rec.b, rating:rec.rating, early:rec.early, cand:!!rec.notified, candT:rec.candT == null ? null : rec.candT, candC:rec.candC == null ? null : rec.candC, win:h === 1, end:T});
+        results.push({name:w.name, d:rec.d, t:rec.cT, c:rec.c, a:rec.a, b:rec.b, rating:rec.rating, early:rec.early, depthC:rec.depthC, yesC:rec.yesC, totalC:rec.totalC,
+          cand:!!rec.notified, candT:rec.candT == null ? null : rec.candT, candC:rec.candC == null ? null : rec.candC, candDepth:rec.candDepth, candYes:rec.candYes, candTotal:rec.candTotal, win:h === 1, end:T});
       }
       w.pending.splice(i, 1);
     }
@@ -1063,7 +1064,7 @@ function w8Make(o){
   };
   const signal = (w, first, any, bounce)=>{
     const rec = w.snap, cand = rec.status >= 1 && rec.outcome === 0 && !rec.notified && w.rating === 1;
-    if (cand){ rec.notified = true; rec.candT = T; rec.candC = C; w.alertSig = w.d; }
+    if (cand){ rec.notified = true; rec.candT = T; rec.candC = C; rec.candDepth = w.depth; rec.candYes = w.yes; rec.candTotal = w.total; w.alertSig = w.d; }
     const mark = o.showTouch && (o.touchMode === '初回のみ' ? first : o.touchMode === 'すべて' ? any : any && (rec.status !== 2 || bounce)), rb = o.showRebound && bounce;
     if (mark || rb || cand) labels.push({t:T, d:w.d, rank:w.rank, text:w.name + (mark ? ' C' : '') + (rb ? ' 反発' : '') + (cand ? (w.d === 1 ? ' 押し目' : ' 戻り') : ''), strong:cand || rb});
     if (first || cand) events.push({t:T, name:w.name, d:w.d, first, cand, badge:w.badge});   // Pine の alert()（ここでは記録だけ）
@@ -1090,7 +1091,7 @@ function w8Make(o){
       evaluate(w, C);   // C前・C時点・C後のすべてで更新（接触後にBを超えても、過去のCの評価は変えない）
     }
     if (first){
-      rec.cIndex = bi; rec.cT = T; rec.c = Math.max(w.bottom, Math.min(w.top, O));
+      rec.cIndex = bi; rec.cT = T; rec.c = Math.max(w.bottom, Math.min(w.top, O)); rec.depthC = w.depth; rec.yesC = w.yes; rec.totalC = w.total;
       rec.a = w.a; rec.b = w.b; rec.ia = w.ia; rec.ib = w.ib;
       rec.early = !w.aStrict || !w.bStrict;
       rec.rating = mixed ? 0 : w.rating; rec.badge = mixed ? '除外' : w.badge;
@@ -4645,6 +4646,14 @@ const Scanner = {
     const tfName = {H4:'4時間足', H1:'1時間足', M15:'15分足'};
     let t1 = `<tr><td><b>全体</b></td>${cells(W.all, true)}</tr>`;
     for (const k of ['H4', 'H1', 'M15']) if (W.tf && W.tf[k]) t1 += `<tr><td>${tfName[k]}</td>${cells(W.tf[k], true)}</tr>`;
+    // 条件別（全銘柄・全監視足）：入った時点の RR・調整率・下位足の支持
+    const brkT = (title, Gs, rows)=>{ let t = ''; for (const [k, name] of rows) if (Gs && Gs[k] && (Gs[k].c[0] || Gs[k].o[0])) t += `<tr><td>${name}</td>${cells(Gs[k], true)}</tr>`;
+      return t ? `<div class="ws-cap">${title}</div><div class="ws-wrap"><table>${head(true)}<tbody>${t}</tbody></table></div>` : ''; };
+    const Bk = W.brk || null;
+    const brkHtml = !Bk ? `<div class="ws-note">条件別の集計は、VPSの notifier.js を新しくして再起動すると表示されます。</div>` :
+      brkT('条件別①　入った時点のRR（Bまでの幅 ÷ Aまでの幅）', Bk.rr, [['a', '0.5未満'], ['b', '0.5〜1'], ['c', '1〜2'], ['d', '2以上']]) +
+      brkT('条件別②　入った時点の調整率（A→Bに対する戻し）', Bk.depth, [['d0', '0〜20%'], ['d1', '20〜40%'], ['d2', '40〜60%'], ['d3', '60〜80%'], ['d4', '80〜100%'], ['x', '範囲外']]) +
+      brkT('条件別③　下位足の支持（入った時点）', Bk.sup, [['all', 'すべて○'], ['maj', '過半数が○'], ['low', '半分以下'], ['n', '判定不足']]);
     let t2 = ''; const keys = Object.keys(W.sym || {}), order = G.symbols.map(s=>s.key).filter(k=>keys.includes(k)).concat(keys.filter(k=>!G.symbols.some(s=>s.key === k)));
     for (const k of order){ const s = G.symbols.find(x=>x.key === k); t2 += `<tr><td>${esc(s ? s.name : k)}</td>${cells(W.sym[k], false)}</tr>`; }
     let t3 = ''; for (const m of Object.keys(W.month || {}).sort().reverse()) t3 += `<tr><td>${m.replace('-', '年')}月</td>${cells(W.month[m], false)}</tr>`;
@@ -4652,11 +4661,11 @@ const Scanner = {
     const jstS = t=>t == null ? '—' : jst(t - G.serverOffset);   // 足の時刻（サーバー時間）→ 日本の日付
     const ns = Object.values(W.info || {}).map(x=>x.n).filter(n=>n > 0), at = new Date((W.at + 9 * 3600) * 1000), p2 = n=>String(n).padStart(2, '0');
     html += `<div class="ws-note">対象：${jstS(W.from)}〜${jstS(W.to)}（1分足 ${ns.length ? Math.min(...ns).toLocaleString('en-US') + '〜' + Math.max(...ns).toLocaleString('en-US') : '—'}本／銘柄）　集計：${p2(at.getUTCMonth() + 1)}/${p2(at.getUTCDate())} ${p2(at.getUTCHours())}:${p2(at.getUTCMinutes())}（1日1回更新）</div>` +
-      `<div class="ws-cap">全体・監視足別</div><div class="ws-wrap"><table>${head(true)}<tbody>${t1}</tbody></table></div>` +
+      `<div class="ws-cap">全体・監視足別</div><div class="ws-wrap"><table>${head(true)}<tbody>${t1}</tbody></table></div>` + brkHtml +
       `<div class="ws-cap">銘柄別</div><div class="ws-wrap"><table>${head(false)}<tbody>${t2}</tbody></table></div>` +
       (t3 ? `<div class="ws-cap">月別（決着した月）</div><div class="ws-wrap"><table>${head(false)}<tbody>${t3}</tbody></table></div>` : '') +
       `<div class="ws-note">B先行＝Aより先にBへ届いた割合。期待値＝1件あたりの損益（R＝入った価格からAまでの値幅を1とした単位。B先行なら＋RR、A先行なら−1。RRは上限${W.cap || 5}）。<b>B先行の割合だけでは判断できません。「候補」の期待値がプラスで、かつ「比較」より高いかを見てください。</b><br>` +
-      `候補：候補になった1分足の終値で入り、Bで利確・Aで損切りしたと仮定。比較：候補かどうかに関係なく、すべてのZONEに最初に触れた価格で入ったと仮定。スプレッド・手数料は含みません。AとBに同じ1分足で届いたものは除外。30件未満は灰色（参考）。ZONEの基準・判定の設定は、今のGK_ZONEの設定で計算し直しています。</div>`;
+      `候補：候補になった1分足の終値で入り、Bで利確・Aで損切りしたと仮定。比較：候補かどうかに関係なく、すべてのZONEに最初に触れた価格で入ったと仮定。スプレッド・手数料は含みません。AとBに同じ1分足で届いたものは除外。30件未満は灰色（参考）。条件別は全銘柄・全監視足の合計で、「候補」は候補になった時点、「比較」は最初に触れた時点の値で分けています（RRが高い帯ほどB先行の割合は下がるのが普通なので、期待値で比べてください）。ZONEの基準・判定の設定は、今のGK_ZONEの設定で計算し直しています。</div>`;
     el.innerHTML = html;
   },
   render(){
