@@ -858,8 +858,9 @@ function shslTable(bars, p, L, o){
  *  ・監視足のダウ・ZONEは、1分足の履歴より前の上位足で先に作っておく（その間の接触は上位足1本ずつで状態だけ進める）
  *  ・アラートはなし。表の位置は右上固定、色・線の太さは固定。時刻は日本時間。確定した1分足だけで計算
  * ===================================================================== */
-const W8_M1_BARS = 6000;   // 読み込む1分足の本数（EAの保存本数が少なければ、あるだけ）
+const W8_M1_BARS = 20000;  // 読み込む1分足の本数（EAの保存本数が少なければ、あるだけ。EA 1.50 は20,000本を保存）
 const w8Cache = new Map();
+const w8Eng = new Map();     // 銘柄ごとの計算エンジン（新しく確定した1分足だけを足していく）
 
 function w8Make(o){
   const NA = NaN, na = v=>v == null || Number.isNaN(v), div = (a, b)=>!na(b) && b > 0 ? a / b : NA;
@@ -1184,7 +1185,7 @@ function w8Compute(bars, p, ctx){
   }
   // ---- 複数監視：1分足と、H4・H1・M15（1本前の確定足を使う）----
   const get = (t, k)=>ctx && ctx.tfb ? ctx.tfb(t, k) : null;
-  let M = get('M1', W8_M1_BARS); const B4 = get('H4', 400), B1 = get('H1', 500), B15 = get('M15', 700);
+  let M = get('M1', W8_M1_BARS); const B4 = get('H4', 400), B1 = get('H1', 600), B15 = get('M15', 1000);
   if (!M || !B4 || !B1 || !B15) return note('1分足・監視足を読み込み中…');
   if (ctx.now) M = M.filter(x=>x.t < ctx.now);   // リプレイ中は、その時刻より前の1分足だけ
   const nm = M.length - 1;                        // 確定した1分足は 0〜nm-1（最後は形成中）
@@ -1195,18 +1196,30 @@ function w8Compute(bars, p, ctx){
   const o = Object.assign({dowLookback:Math.max(50, Math.min(250, Math.round(+p.look) || 77)), spanN:Math.max(1, Math.min(15, Math.round(+p.spanN) || 2)), minSample:Math.max(1, Math.round(+p.minSample) || 10),
     requireQuality:p.quality === 'する', showTouch:p.touch !== '非表示', showRebound:p.reb !== '非表示', touchMode:p.touchMode || '初回のみ', detailTf:p.detailTf || '自動', freezeC:p.freezeC === 'する',
     widthMode:p.widthMode === 'tick' ? 'tick' : '比率', digits:dg}, use);
-  const eng = w8Make(o);
+  // エンジンは銘柄ごとに持ち続ける。前回の続き（同じ設定・同じ先頭・最後に入れた足が同じ）なら、新しい1分足だけを足す
+  const ek = [JSON.stringify(o), !!p._noWarm, ctx.now ? 'rp' : 'live', M[0].t, B4.length && B4[0].t, B1.length && B1[0].t, B15.length && B15[0].t].join('|');
+  let E = w8Eng.get(ctx.sym);
+  if (E){ const x = E.fed > 0 && E.fed <= nm ? M[E.fed - 1] : null; if (E.key !== ek || E.fed > nm || (E.fed > 0 && !(x.t === E.last.t && x.o === E.last.o && x.h === E.last.h && x.l === E.last.l && x.c === E.last.c))) E = null; }
+  const fresh = !E;
+  if (fresh){ E = {key:ek, eng:w8Make(o), fed:0, last:null}; w8Eng.delete(ctx.sym); w8Eng.set(ctx.sym, E); if (w8Eng.size > 4) w8Eng.delete(w8Eng.keys().next().value); }
+  const eng = E.eng;
   // 「この1分足が入る上位足の、1本前（確定済み）」を返す
   const prevOf = (Hb, sec)=>{ let hp = 0; return t=>{ if (!Hb.length) return null; while (hp + 1 < Hb.length && Hb[hp + 1].t <= t) hp++; if (Hb[hp].t > t) return null; const k = Hb[hp].t + sec > t ? hp - 1 : hp; return k >= 0 ? Hb[k] : null; }; };
   const kOf = (Hb, sec, t)=>{ let k = -1; for (let i = 0; i < Hb.length && Hb[i].t <= t; i++) k = i; if (k < 0) return -1; return Hb[k].t + sec > t ? k - 1 : k; };
   const mons = [[eng.w4, B4, 14400, o.use4], [eng.w1, B1, 3600, o.use1], [eng.w15, B15, 900, o.use15]];
-  if (!p._noWarm) for (const [w, Hb, sec, on] of mons){
+  if (fresh && !p._noWarm) for (const [w, Hb, sec, on] of mons){
     if (!on) continue;
     const k0 = kOf(Hb, sec, M[0].t);   // 最初の1分足が使う上位足（これは1分足の処理で入る）
     for (let k = Math.max(0, k0 - (o.dowLookback + 4 + 50)); k < k0; k++) eng.warm(w, Hb[k], k + 1 < k0 ? Hb[k + 1] : null);
   }
   const p4 = prevOf(B4, 14400), p1 = prevOf(B1, 3600), p15 = prevOf(B15, 900);
-  for (let i = 0; i < nm; i++){ const b = M[i]; eng.minute(i, b, p4(b.t), p1(b.t), p15(b.t)); }
+  // その1分足が入る上位足がまだ届いていなければ、そこで止めて次の回に続きから（上位足の取り直しは別のタイミングなので）
+  const have = (Hb, sec, t)=>!Hb.length || t < Hb[Hb.length - 1].t + sec;
+  let partial = false;
+  for (let i = E.fed; i < nm; i++){
+    const b = M[i]; if (!(have(B4, 14400, b.t) && have(B1, 3600, b.t) && have(B15, 900, b.t))){ partial = true; break; }
+    eng.minute(i, b, p4(b.t), p1(b.t), p15(b.t)); E.fed = i + 1; E.last = {t:b.t, o:b.o, h:b.h, l:b.l, c:b.c};
+  }
   // ---- 描画 ----
   const out = p.baseOverlay === 'する' ? (baseOut(true) || out0) : out0;
   const at = t=>{ if (t < bars[0].t) return null; let a = 0, z = n - 1; while (a < z){ const m = (a + z + 1) >> 1; if (bars[m].t <= t) a = m; else z = m - 1; } return a; };   // その時刻が入るチャートの足
@@ -1253,7 +1266,7 @@ function w8Compute(bars, p, ctx){
   }
   if (p.table !== '非表示'){
     const first = M[0].t;
-    T.rows.push({span:`1分足 ${nm.toLocaleString('en-US')}本（${fmtT(first)}〜・日本時間）で計算。これより前に起点（A）があるZONEは「起点待ち」のままになります`, color:'#AFC5DD'});
+    T.rows.push({span:`1分足 ${E.fed.toLocaleString('en-US')}本（${fmtT(first)}〜・日本時間）で計算。これより前に起点（A）があるZONEは「起点待ち」のままになります`, color:'#AFC5DD'});
     out.panel = {grid:true, wide:true, small:p.font === '極小', rows:T.rows};
   }
   const st = w=>{ const r = w.snap; return {name:w.name, d:w.d, top:w.top, bottom:w.bottom, origin:w.origin, valid:w.valid, a:w.a, b:w.b, ia:w.ia, ib:w.ib, aStrict:w.aStrict, bStrict:w.bStrict, depth:w.depth, duration:w.duration, speedRatio:w.speedRatio,
@@ -1262,7 +1275,7 @@ function w8Compute(bars, p, ctx){
     pairs:w.pairs.map(q=>({name:q.name, ea:q.ea, eb:q.eb, upA:q.upA, upB:q.upB, maeA:q.maeA, maeB:q.maeB, updateA:q.updateA, updateB:q.updateB, momentum:q.momentum, shape:q.shape, vote:q.vote, oldSpeed:q.oldSpeed, newSpeed:q.newSpeed,
       changeDrive:q.changeDrive, changeBack:q.changeBack, ci:q.impulse.count, cp:q.pull.count, pi:q.impulse.points.map(k=>[k.at, k.px, k.side]), pp:q.pull.points.map(k=>[k.at, k.px, k.side])}))}; };
   out.state = Object.assign(out.state || {}, {w8:{watches:eng.monitors.map(st), labels:eng.labels.map(L=>[L.t, L.text, L.d]), rows:T.rows.filter(r=>r.c).map(r=>r.c), sel:T.sel ? T.sel.name : null, frozen:T.frozen, events:eng.events, nm}});
-  w8Cache.set(cid, {key:ck, out}); if (w8Cache.size > 12) w8Cache.delete(w8Cache.keys().next().value);
+  if (!partial){ w8Cache.set(cid, {key:ck, out}); if (w8Cache.size > 12) w8Cache.delete(w8Cache.keys().next().value); }
   return out;
 }
 
