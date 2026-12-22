@@ -1046,7 +1046,7 @@ function w8Make(o){
         w.settled++;
         // 検証用の記録：初回C・候補になった時点・決着（B先行＝win）
         results.push({name:w.name, d:rec.d, t:rec.cT, c:rec.c, a:rec.a, b:rec.b, rating:rec.rating, early:rec.early, depthC:rec.depthC, yesC:rec.yesC, totalC:rec.totalC,
-          cand:!!rec.notified, candT:rec.candT == null ? null : rec.candT, candC:rec.candC == null ? null : rec.candC, candDepth:rec.candDepth, candYes:rec.candYes, candTotal:rec.candTotal, win:h === 1, end:T});
+          cand:!!rec.notified, candT:rec.candT == null ? null : rec.candT, candC:rec.candC == null ? null : rec.candC, candDepth:rec.candDepth, candYes:rec.candYes, candTotal:rec.candTotal, win:h === 1, end:T, ref:rec});
       }
       w.pending.splice(i, 1);
     }
@@ -4656,12 +4656,28 @@ const Scanner = {
       brkT('条件別③　下位足の支持（入った時点）', Bk.sup, [['all', 'すべて○'], ['maj', '過半数が○'], ['low', '半分以下'], ['n', '判定不足']]);
     let t2 = ''; const keys = Object.keys(W.sym || {}), order = G.symbols.map(s=>s.key).filter(k=>keys.includes(k)).concat(keys.filter(k=>!G.symbols.some(s=>s.key === k)));
     for (const k of order){ const s = G.symbols.find(x=>x.key === k); t2 += `<tr><td>${esc(s ? s.name : k)}</td>${cells(W.sym[k], false)}</tr>`; }
+    // 転換待ち：候補のあと、1分足／5分足の戻り高値（押し安値）を終値で抜けたら入る。値は [件数, 勝ち, 損益(R), RR中央, 損益(R・スプレッド込み)]
+    const Tg = W.trg || null;
+    const trow = (name, g)=>{
+      if (!g || !g[0]) return `<tr><td>${name}</td><td class="g">0</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>`;
+      const f = v=>`<span class="${g[0] < 30 ? 'few' : v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${(v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2)}R</span>`;
+      return `<tr><td>${name}</td><td class="g">${g[0]}</td><td>${(g[1] / g[0] * 100).toFixed(1)}%</td><td>${g[3] != null ? g[3].toFixed(2) : '—'}</td><td>${f(g[2] / g[0])}</td><td>${f(g[4] / g[0])}</td></tr>`; };
+    const trgT = (tt, label)=>{
+      const X = Tg && Tg[tt]; if (!X) return '';
+      let t = trow('<b>全体</b>', X.all);
+      for (const k of ['H4', 'H1', 'M15']) if (X.tf && X.tf[k]) t += trow(tfName[k], X.tf[k]);
+      for (const k of order) if (X.sym && X.sym[k]){ const s = G.symbols.find(x=>x.key === k); t += trow(esc(s ? s.name : k), X.sym[k]); }
+      return `<div class="ws-cap">${label}　<span style="font-weight:400">転換が来ないまま決着 ${X.miss ? X.miss[0] : 0}件（うちB先行 ${X.miss ? X.miss[1] : 0}件）</span></div>` +
+        `<div class="ws-wrap"><table><thead><tr><th></th><th class="g">件数</th><th>勝率</th><th>RR中央</th><th>期待値</th><th>期待値（スプレッド込み）</th></tr></thead><tbody>${t}</tbody></table></div>`; };
+    const trgHtml = !Tg ? `<div class="ws-note">「転換を待って入る場合」の集計は、VPSの notifier.js を新しくして再起動すると表示されます。</div>` :
+      trgT('M1', '転換待ち①　候補のあと、1分足の終値抜けで入る') + trgT('M5', '転換待ち②　候補のあと、5分足の終値抜けで入る') +
+      `<div class="ws-note">転換待ち：候補になったあと、その足（1分足／5分足）の戻り高値（売りは押し安値）を確定足の終値で抜けたら、その終値で入る（1つのZONEにつき最初の1回）。損切り＝転換後の押し安値（売りは戻り高値）、利確＝B。RRは上限${W.trgCap || 10}。スプレッド込み＝今のスプレッドを一定として損益に入れた場合。全体と銘柄別は、複数の監視足が同じ取引になるものを1回だけ数えています。</div>`;
     let t3 = ''; for (const m of Object.keys(W.month || {}).sort().reverse()) t3 += `<tr><td>${m.replace('-', '年')}月</td>${cells(W.month[m], false)}</tr>`;
     const jst = sec=>{ const d = new Date((sec + 9 * 3600) * 1000), p = n=>String(n).padStart(2, '0'); return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())}`; };
     const jstS = t=>t == null ? '—' : jst(t - G.serverOffset);   // 足の時刻（サーバー時間）→ 日本の日付
     const ns = Object.values(W.info || {}).map(x=>x.n).filter(n=>n > 0), at = new Date((W.at + 9 * 3600) * 1000), p2 = n=>String(n).padStart(2, '0');
     html += `<div class="ws-note">対象：${jstS(W.from)}〜${jstS(W.to)}（1分足 ${ns.length ? Math.min(...ns).toLocaleString('en-US') + '〜' + Math.max(...ns).toLocaleString('en-US') : '—'}本／銘柄）　集計：${p2(at.getUTCMonth() + 1)}/${p2(at.getUTCDate())} ${p2(at.getUTCHours())}:${p2(at.getUTCMinutes())}（1日1回更新）</div>` +
-      `<div class="ws-cap">全体・監視足別</div><div class="ws-wrap"><table>${head(true)}<tbody>${t1}</tbody></table></div>` + brkHtml +
+      `<div class="ws-cap">全体・監視足別</div><div class="ws-wrap"><table>${head(true)}<tbody>${t1}</tbody></table></div>` + trgHtml + brkHtml +
       `<div class="ws-cap">銘柄別</div><div class="ws-wrap"><table>${head(false)}<tbody>${t2}</tbody></table></div>` +
       (t3 ? `<div class="ws-cap">月別（決着した月）</div><div class="ws-wrap"><table>${head(false)}<tbody>${t3}</tbody></table></div>` : '') +
       `<div class="ws-note">B先行＝Aより先にBへ届いた割合。期待値＝1件あたりの損益（R＝入った価格からAまでの値幅を1とした単位。B先行なら＋RR、A先行なら−1。RRは上限${W.cap || 5}）。<b>B先行の割合だけでは判断できません。「候補」の期待値がプラスで、かつ「比較」より高いかを見てください。</b><br>` +
