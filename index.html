@@ -1162,6 +1162,25 @@ function w8Make(o){
   };
 }
 
+// ZONEの基準を GK_ZONE にする（チャートの指標と、VPSの通知プログラムで同じものを使う）
+// 監視足の確定足（w）に、形成中の足の代わりを1本足して GK_ZONE に渡す（GK_ZONE は確定足だけで判定する）
+function w8GkBase(o, sig){
+  const none = d=>({dir:d, zI:null, zTop:null, zBot:null, valid:0});
+  o.baseSig = 'gk:' + sig; o.baseKeep = GK_FETCH - 1;   // GK_ZONE の上位足と同じ本数（確定足）
+  o.base = w=>{
+    const m = w.ts.length; if (m < GK_KEEP) return none(0);
+    const sec = TF_SEC[w.name], bs = new Array(m + 1);
+    for (let i = 0; i < m; i++) bs[i] = {t:w.ts[i], o:w.os[i], h:w.hs[i], l:w.ls[i], c:w.cs[i], v:0};
+    const lc = w.cs[m - 1]; bs[m] = {t:w.ts[m - 1] + sec, o:lc, h:lc, l:lc, c:lc, v:0};
+    const e = gkLaneCompute(bs, w.name), v = e.st;
+    if (!e.ready || e.dataError) return none(0);
+    const d = v.trendDirection === 1 ? 1 : v.trendDirection === -1 ? -1 : 0;
+    if (d === 0 || !(v.Zonecount > 0) || v.Zonetop == null || v.Zonebottom == null) return none(d);
+    const ob = e.bar(v.zzIndex), zI = ob ? w.ts.lastIndexOf(ob.t) : -1;   // ZONEの元の足
+    return zI < 0 ? none(d) : {dir:d, zI, zTop:v.Zonetop, zBot:v.Zonebottom, valid:v.Zonecount};
+  };
+  return o;
+}
 function w8Compute(bars, p, ctx){
   const out0 = {lines:[], labels:[], shapes:{boxes:[], segs:[]}};
   const n = bars.length, tf = ctx && ctx.tf, chartSec = TF_SEC[tf] || 60, dg = ctx && ctx.digits != null ? ctx.digits : 5;
@@ -1200,23 +1219,7 @@ function w8Compute(bars, p, ctx){
   const o = Object.assign({dowLookback:Math.max(50, Math.min(250, Math.round(+p.look) || 77)), spanN:Math.max(1, Math.min(15, Math.round(+p.spanN) || 2)), minSample:Math.max(1, Math.round(+p.minSample) || 10),
     requireQuality:p.quality === 'する', showTouch:p.touch !== '非表示', showRebound:p.reb !== '非表示', touchMode:p.touchMode || '初回のみ', detailTf:p.detailTf || '自動', freezeC:p.freezeC === 'する',
     widthMode:p.widthMode === 'tick' ? 'tick' : '比率', digits:dg}, use);
-  if (useGK){
-    const none = d=>({dir:d, zI:null, zTop:null, zBot:null, valid:0});
-    o.baseSig = 'gk:' + gkSig; o.baseKeep = GK_FETCH - 1;   // GK_ZONE の上位足と同じ本数（確定足）
-    // 監視足の確定足（w）に、形成中の足の代わりを1本足して GK_ZONE に渡す（GK_ZONE は確定足だけで判定する）
-    o.base = w=>{
-      const m = w.ts.length; if (m < GK_KEEP) return none(0);
-      const sec = TF_SEC[w.name], bs = new Array(m + 1);
-      for (let i = 0; i < m; i++) bs[i] = {t:w.ts[i], o:w.os[i], h:w.hs[i], l:w.ls[i], c:w.cs[i], v:0};
-      const lc = w.cs[m - 1]; bs[m] = {t:w.ts[m - 1] + sec, o:lc, h:lc, l:lc, c:lc, v:0};
-      const e = gkLaneCompute(bs, w.name), v = e.st;
-      if (!e.ready || e.dataError) return none(0);
-      const d = v.trendDirection === 1 ? 1 : v.trendDirection === -1 ? -1 : 0;
-      if (d === 0 || !(v.Zonecount > 0) || v.Zonetop == null || v.Zonebottom == null) return none(d);
-      const ob = e.bar(v.zzIndex), zI = ob ? w.ts.lastIndexOf(ob.t) : -1;   // ZONEの元の足
-      return zI < 0 ? none(d) : {dir:d, zI, zTop:v.Zonetop, zBot:v.Zonebottom, valid:v.Zonecount};
-    };
-  }
+  if (useGK) w8GkBase(o, gkSig);
   // エンジンは銘柄ごとに持ち続ける。前回の続き（同じ設定・同じ先頭・最後に入れた足が同じ）なら、新しい1分足だけを足す
   const ek = [JSON.stringify(o), !!p._noWarm, ctx.now ? 'rp' : 'live', M[0].t, B4.length && B4[0].t, B1.length && B1[0].t, B15.length && B15[0].t].join('|');
   let E = w8Eng.get(ctx.sym);
@@ -1248,10 +1251,28 @@ function w8Compute(bars, p, ctx){
   const p2 = x=>String(x).padStart(2, '0'), fmtT = t=>{ const d = new Date((t - G.serverOffset + JST) * 1000); return `${p2(d.getUTCMonth() + 1)}/${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`; };
   for (const L of eng.labels){ const i = at(L.t); if (i == null) continue; out.labels.push({index:i, position:L.d === 1 ? 'below' : 'above', color:L.strong ? (L.d === 1 ? '#26A69A' : '#E05C5C') : '#F5A623', text:L.text}); }
   const T = eng.table(fmtT), cur = eng.now();
+  // ZONEの箱。左端は GK_ZONE と同じく「元の上位足の中で、その高値（安値）を付けたチャートの足」（複数あれば新しいほう）。
+  // 同じ向き・同じ価格のZONE（例：H1とM15が同じZONE）は1つにまとめ、ラベルを「H1・M15」のように並べる
+  const zoneStart = w=>{
+    const sec = TF_SEC[w.name] || 900, i0 = at(w.origin); if (i0 == null) return 0;
+    const eps = Math.pow(10, -dg) / 2, want = w.d === 1 ? w.top : w.bottom; let hit = -1, best = -1;
+    for (let i = i0; i < n && bars[i].t < w.origin + sec; i++){
+      if (bars[i].t < w.origin) continue;
+      const v = w.d === 1 ? bars[i].h : bars[i].l;
+      if (Math.abs(v - want) <= eps) hit = i;
+      if (best < 0 || (w.d === 1 ? v >= bars[best].h : v <= bars[best].l)) best = i;
+    }
+    return hit >= 0 ? hit : best >= 0 ? best : i0;
+  };
+  const zoneGroups = [];
   for (const w of eng.monitors){
     if (!w.snap || p.zone === '非表示') continue;
-    const zc = w.d === 1 ? '#26A69A' : '#E05C5C', i0 = at(w.origin);
-    out.shapes.boxes.push({i1:i0 == null ? 0 : i0, i2:n - 1, ext:true, top:w.top, bot:w.bottom, border:zc, fill:A(zc, .17), text:w.name + (w.d === 1 ? '  上昇ZONE' : '  下降ZONE'), textColor:zc});
+    const g = zoneGroups.find(x=>x.d === w.d && Math.abs(x.top - w.top) < 1e-9 && Math.abs(x.bottom - w.bottom) < 1e-9);
+    if (g){ g.names.push(w.name); g.i1 = Math.max(g.i1, zoneStart(w)); } else zoneGroups.push({d:w.d, top:w.top, bottom:w.bottom, names:[w.name], i1:zoneStart(w)});
+  }
+  for (const g of zoneGroups){
+    const zc = g.d === 1 ? '#26A69A' : '#E05C5C';
+    out.shapes.boxes.push({i1:g.i1, i2:n - 1, ext:true, top:g.top, bot:g.bottom, border:null, fill:A(zc, .17), text:g.names.join('・') + (g.d === 1 ? '  上昇ZONE' : '  下降ZONE'), textColor:zc});
   }
   if (T.sel){
     const w = T.sel, rec = w.snap, fz = T.frozen, a = fz ? rec.a : w.a, b = fz ? rec.b : w.b, ia = fz ? rec.ia : w.ia, ib = fz ? rec.ib : w.ib, last = fz ? rec.cIndex : cur.bi, end = fz ? rec.cEnd : cur.C;
@@ -5633,7 +5654,7 @@ class Panel {
           const x1 = X(b.t1), x2 = b.ext ? W + 2 : X(b.t2), y1 = Y(b.top), y2 = Y(b.bot); if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
           if (b.text){ ctx.save(); ctx.font = `${small ? 10 : 11}px sans-serif`; ctx.textBaseline = 'bottom'; ctx.textAlign = 'right'; ctx.fillStyle = b.textColor || b.border; ctx.fillText(b.text, W - 4, Math.min(y1, y2) - 2); ctx.restore(); }
           ctx.fillStyle = b.fill; ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1);
-          ctx.strokeStyle = b.border; ctx.lineWidth = 1; ctx.strokeRect(Math.min(x1, x2) + .5, Math.min(y1, y2) + .5, Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1);
+          if (b.border){ ctx.strokeStyle = b.border; ctx.lineWidth = 1; ctx.strokeRect(Math.min(x1, x2) + .5, Math.min(y1, y2) + .5, Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1); }
         }
         return;
       }
