@@ -5046,10 +5046,20 @@ const Firebase = {
       .sort((a,b)=>a.order-b.order);
   },
   async status(){ return await this.get('/status') || {}; },
+  // 1回に読めるのは1000本まで（データベースのルール）。それより多いときは、新しいほうから1000本ずつ順にさかのぼって読む
   async history(key, tf, n){
-    const obj = await this.get(`/bars/${key}/${tf}`, 'orderBy=' + encodeURIComponent('"$key"') + '&limitToLast=' + n) || {};
-    return Object.keys(obj).map(k=>{ const a = obj[k]; return {t:+k, o:+a[0], h:+a[1], l:+a[2], c:+a[3], v:+(a[4]||0)}; })
-      .filter(b=>isFinite(b.t) && isFinite(b.c)).sort((a,b)=>a.t-b.t);
+    const PAGE = 1000, enc = encodeURIComponent; let out = [], end = null;
+    while (out.length < n){
+      const want = Math.min(PAGE, n - out.length);
+      const obj = await this.get(`/bars/${key}/${tf}`, 'orderBy=' + enc('"$key"') + (end != null ? '&endAt=' + enc('"' + end + '"') : '') + '&limitToLast=' + want) || {};
+      const part = Object.keys(obj).map(k=>{ const a = obj[k]; return {t:+k, o:+a[0], h:+a[1], l:+a[2], c:+a[3], v:+(a[4]||0)}; })
+        .filter(b=>isFinite(b.t) && isFinite(b.c)).sort((a,b)=>a.t-b.t);
+      if (!part.length) break;
+      out = end == null ? part : part.filter(b=>b.t <= end).concat(out);
+      if (Object.keys(obj).length < want) break;
+      end = part[0].t - 1;
+    }
+    return out;
   },
   subscribe(key, tf, onBar, onReconnect){ return Hub.subscribe(key, tf, onBar, onReconnect); },
   closeAll(){ Hub.closeAll(); },
@@ -5644,14 +5654,14 @@ class Panel {
     const key = this.sym.key + (Replay.active ? ':rp' : '');
     if (!this.tfc || this.tfc.key !== key) this.tfc = {key, m:{}};
     const id = tf + ':' + k; let c = this.tfc.m[id]; if (!c) c = this.tfc.m[id] = {bars:null, at:0, loading:false};
-    if (!c.loading && (!c.bars || (!Replay.active && Date.now() - c.at > 5000))){
+    if (!c.loading && Date.now() - (c.fail || 0) > 5000 && (!c.bars || (!Replay.active && Date.now() - c.at > 5000))){   // 失敗したら5秒あけてやり直す
       c.loading = true; const first = !c.bars, mine = this.tfc;
       (Replay.active ? Replay.get(this.sym.key, tf) : G.src.history(this.sym.key, tf, first ? k : 5)).then(b=>{
         if (this.tfc !== mine) return;
         if (first) c.bars = b.slice();
         else for (const x of b){ const i = c.bars.findIndex(y=>y.t === x.t); if (i >= 0) c.bars[i] = x; else if (!c.bars.length || x.t > c.bars[c.bars.length - 1].t) c.bars.push(x); }
         c.at = Date.now(); c.loading = false; if (first) this.schedule(true);
-      }).catch(()=>{ c.loading = false; c.at = Date.now(); });
+      }).catch(()=>{ c.loading = false; c.at = c.fail = Date.now(); });
     }
     if (!c.bars){ if (ctx) ctx.pending = true; return null; }
     return c.bars;
