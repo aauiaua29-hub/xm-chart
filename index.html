@@ -156,6 +156,16 @@
   #scanSetup .st-why{font-size:12px;color:#c9ced6;white-space:normal;min-width:220px}
   .st-head{cursor:pointer;user-select:none} .st-head .fold{display:inline-block;width:14px;color:var(--muted)}
   #scanSpos{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:45vh;overflow:auto}
+  #scanWave{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:60vh;overflow:auto}
+  #scanWave .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanWave .st-head b{color:var(--warn);font-size:15px}
+  #scanWave .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
+  #scanWave .ws-wrap{overflow-x:auto;margin:0 0 8px} #scanWave .ws-cap{font-size:12px;color:var(--muted);margin:6px 0 2px;font-weight:600}
+  #scanWave table{border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+  #scanWave th,#scanWave td{padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:right}
+  #scanWave th:first-child,#scanWave td:first-child{text-align:left} #scanWave thead th{color:var(--muted);font-weight:600}
+  #scanWave th.g{text-align:center;border-left:1px solid var(--line)} #scanWave td.g{border-left:1px solid var(--line)}
+  #scanWave .pos{color:#4fd1a5;font-weight:700} #scanWave .neg{color:#ff8a80;font-weight:700} #scanWave .few{color:var(--muted)}
+  #scanWave .ws-note{font-size:11.5px;color:var(--muted);line-height:1.6;padding:0 0 8px;white-space:normal}
   #scanSpos .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanSpos .st-head b{color:var(--warn);font-size:15px}
   #scanSpos .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
   #scanSpos table{border-collapse:collapse;font-size:13px;min-width:100%}
@@ -290,6 +300,7 @@
       <button id="scanRefresh">更新</button>
       <span id="scanStatus" class="note"></span>
     </div>
+    <div id="scanWave"></div>
     <div id="scanSetup"></div>
     <div id="scanSpos"></div>
     <div id="scanZd"></div>
@@ -973,7 +984,7 @@ function w8Make(o){
     touchSig:0, bounceSig:0, alertSig:0, finished:0, rejected:0, settled:0});
   const w4 = watch('H4', 2, [h4, h1, m15, m5, m1], ['H4', 'H1', 'M15', 'M5', 'M1']), w1 = watch('H1', 1, [h1, m15, m5, m1], ['H1', 'M15', 'M5', 'M1']), w15 = watch('M15', 0, [m15, m5, m1], ['M15', 'M5', 'M1']);
   const monitors = []; if (o.use4) monitors.push(w4); if (o.use1) monitors.push(w1); if (o.use15) monitors.push(w15);
-  const labels = [], events = [];
+  const labels = [], events = [], results = [];
   const priceTime = i=>i === bi ? T : m1.bars[i].bucket;
   const resetB = (w, at, px)=>{ w.b = px; w.ib = at; for (const pr of w.pairs) pr.pull = trail(pr.book, -w.d, at, px); };
   // A：ZONEの元の足の次から、初めて有効になる足までの、直近の確定した反対ピボット（なければその区間の逆側の極値＝暫定）。B：Aのあとの最高値（売りは最安値）
@@ -1033,6 +1044,8 @@ function w8Make(o){
         w.samples[base]++; w.samples[g]++;
         if (h === 1){ w.wins[base]++; w.wins[g]++; }
         w.settled++;
+        // 検証用の記録：初回C・候補になった時点・決着（B先行＝win）
+        results.push({name:w.name, d:rec.d, t:rec.cT, c:rec.c, a:rec.a, b:rec.b, rating:rec.rating, early:rec.early, cand:!!rec.notified, candT:rec.candT == null ? null : rec.candT, candC:rec.candC == null ? null : rec.candC, win:h === 1, end:T});
       }
       w.pending.splice(i, 1);
     }
@@ -1050,7 +1063,7 @@ function w8Make(o){
   };
   const signal = (w, first, any, bounce)=>{
     const rec = w.snap, cand = rec.status >= 1 && rec.outcome === 0 && !rec.notified && w.rating === 1;
-    if (cand){ rec.notified = true; w.alertSig = w.d; }
+    if (cand){ rec.notified = true; rec.candT = T; rec.candC = C; w.alertSig = w.d; }
     const mark = o.showTouch && (o.touchMode === '初回のみ' ? first : o.touchMode === 'すべて' ? any : any && (rec.status !== 2 || bounce)), rb = o.showRebound && bounce;
     if (mark || rb || cand) labels.push({t:T, d:w.d, rank:w.rank, text:w.name + (mark ? ' C' : '') + (rb ? ' 反発' : '') + (cand ? (w.d === 1 ? ' 押し目' : ' 戻り') : ''), strong:cand || rb});
     if (first || cand) events.push({t:T, name:w.name, d:w.d, first, cand, badge:w.badge});   // Pine の alert()（ここでは記録だけ）
@@ -1077,7 +1090,7 @@ function w8Make(o){
       evaluate(w, C);   // C前・C時点・C後のすべてで更新（接触後にBを超えても、過去のCの評価は変えない）
     }
     if (first){
-      rec.cIndex = bi; rec.c = Math.max(w.bottom, Math.min(w.top, O));
+      rec.cIndex = bi; rec.cT = T; rec.c = Math.max(w.bottom, Math.min(w.top, O));
       rec.a = w.a; rec.b = w.b; rec.ia = w.ia; rec.ib = w.ib;
       rec.early = !w.aStrict || !w.bStrict;
       rec.rating = mixed ? 0 : w.rating; rec.badge = mixed ? '除外' : w.badge;
@@ -1092,7 +1105,7 @@ function w8Make(o){
     signal(w, first, any, bounce);
   };
   return {
-    monitors, labels, events, m1, w4, w1, w15, priceTime,
+    monitors, labels, events, results, m1, w4, w1, w15, priceTime,
     // 1分足の履歴より前：上位足だけでダウ・ZONEを先に作る。接触は次の上位足1本で状態だけ進める（Cの記録・成績には入れない）
     warm(w, s, nx){
       select(w, m1, s.t, s.o, s.h, s.l, s.c);
@@ -4611,8 +4624,44 @@ const Scanner = {
     const pts = (x.price - x.entry) * x.side / pt - (sp != null ? sp : 0);
     return {v:fx ? pts / 10 : pts, unit:fx ? 'pips' : 'pt', sp};
   },
+  // Waveの過去実績（検証）：VPSの通知プログラムが1分足を最大20万本さかのぼって集計したもの（/spos/_wave）
+  //   値は [件数, B先行の件数, 損益の合計(R), RRの中央値]。c＝候補になった時点で入る（通知と同じ）、o＝比較の基準（すべてのZONEに接触時点で入る）
+  renderWave(){
+    const el = $('scanWave'); if (!el) return;
+    if (G.demo){ el.innerHTML = ''; el.style.display = 'none'; return; }
+    el.style.display = '';
+    const W = this.sposRemote && this.sposRemote._wave, open = store.get('scanWaveOpen', true);
+    const rate = g=>g && g[0] ? (g[1] / g[0] * 100).toFixed(1) + '%' : '—';
+    const expv = g=>g && g[0] ? g[2] / g[0] : null;
+    const expT = g=>{ const v = expv(g); if (v == null) return '—'; const s = (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2) + 'R'; return `<span class="${g[0] < 30 ? 'few' : v > 0 ? 'pos' : v < 0 ? 'neg' : ''}">${s}</span>`; };
+    let html = `<div class="st-head" data-fold="scanWaveOpen"><span class="fold">${open ? '▼' : '▶'}</span>Waveの過去実績（検証）` +
+      (W && W.all && W.v === 2 ? `　候補 <b>${W.all.c[0]}</b> 件・B先行 ${rate(W.all.c)}・期待値 ${expT(W.all.c)}（比較 ${expT(W.all.o)}）` : '') + `</div>`;
+    if (!open){ el.innerHTML = html; return; }
+    if (!W || !W.all || W.v !== 2){ el.innerHTML = html + `<div class="st-empty">まだ集計がありません（VPSの notifier.js を新しくして再起動すると、しばらくして表示されます。1分足を読み込むので初回は時間がかかります）</div>`; return; }
+    const cells = (G_, withRR)=>{ const c = G_ ? G_.c : null, o = G_ ? G_.o : null;
+      return `<td class="g">${c ? c[0] : 0}</td><td>${rate(c)}</td><td>${expT(c)}</td>${withRR ? `<td>${c && c[3] != null ? c[3].toFixed(2) : '—'}</td>` : ''}<td class="g">${o ? o[0] : 0}</td><td>${rate(o)}</td><td>${expT(o)}</td>`; };
+    const head = withRR=>`<thead><tr><th></th><th class="g" colspan="${withRR ? 4 : 3}">候補（通知と同じ）</th><th class="g" colspan="3">比較（全ZONE・接触時）</th></tr>` +
+      `<tr><th></th><th class="g">件数</th><th>B先行</th><th>期待値</th>${withRR ? '<th>RR中央</th>' : ''}<th class="g">件数</th><th>B先行</th><th>期待値</th></tr></thead>`;
+    const tfName = {H4:'4時間足', H1:'1時間足', M15:'15分足'};
+    let t1 = `<tr><td><b>全体</b></td>${cells(W.all, true)}</tr>`;
+    for (const k of ['H4', 'H1', 'M15']) if (W.tf && W.tf[k]) t1 += `<tr><td>${tfName[k]}</td>${cells(W.tf[k], true)}</tr>`;
+    let t2 = ''; const keys = Object.keys(W.sym || {}), order = G.symbols.map(s=>s.key).filter(k=>keys.includes(k)).concat(keys.filter(k=>!G.symbols.some(s=>s.key === k)));
+    for (const k of order){ const s = G.symbols.find(x=>x.key === k); t2 += `<tr><td>${esc(s ? s.name : k)}</td>${cells(W.sym[k], false)}</tr>`; }
+    let t3 = ''; for (const m of Object.keys(W.month || {}).sort().reverse()) t3 += `<tr><td>${m.replace('-', '年')}月</td>${cells(W.month[m], false)}</tr>`;
+    const jst = sec=>{ const d = new Date((sec + 9 * 3600) * 1000), p = n=>String(n).padStart(2, '0'); return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())}`; };
+    const jstS = t=>t == null ? '—' : jst(t - G.serverOffset);   // 足の時刻（サーバー時間）→ 日本の日付
+    const ns = Object.values(W.info || {}).map(x=>x.n).filter(n=>n > 0), at = new Date((W.at + 9 * 3600) * 1000), p2 = n=>String(n).padStart(2, '0');
+    html += `<div class="ws-note">対象：${jstS(W.from)}〜${jstS(W.to)}（1分足 ${ns.length ? Math.min(...ns).toLocaleString('en-US') + '〜' + Math.max(...ns).toLocaleString('en-US') : '—'}本／銘柄）　集計：${p2(at.getUTCMonth() + 1)}/${p2(at.getUTCDate())} ${p2(at.getUTCHours())}:${p2(at.getUTCMinutes())}（1日1回更新）</div>` +
+      `<div class="ws-cap">全体・監視足別</div><div class="ws-wrap"><table>${head(true)}<tbody>${t1}</tbody></table></div>` +
+      `<div class="ws-cap">銘柄別</div><div class="ws-wrap"><table>${head(false)}<tbody>${t2}</tbody></table></div>` +
+      (t3 ? `<div class="ws-cap">月別（決着した月）</div><div class="ws-wrap"><table>${head(false)}<tbody>${t3}</tbody></table></div>` : '') +
+      `<div class="ws-note">B先行＝Aより先にBへ届いた割合。期待値＝1件あたりの損益（R＝入った価格からAまでの値幅を1とした単位。B先行なら＋RR、A先行なら−1。RRは上限${W.cap || 5}）。<b>B先行の割合だけでは判断できません。「候補」の期待値がプラスで、かつ「比較」より高いかを見てください。</b><br>` +
+      `候補：候補になった1分足の終値で入り、Bで利確・Aで損切りしたと仮定。比較：候補かどうかに関係なく、すべてのZONEに最初に触れた価格で入ったと仮定。スプレッド・手数料は含みません。AとBに同じ1分足で届いたものは除外。30件未満は灰色（参考）。ZONEの基準・判定の設定は、今のGK_ZONEの設定で計算し直しています。</div>`;
+    el.innerHTML = html;
+  },
   render(){
     if (!this.on) return;
+    this.renderWave();
     this.renderSetups();
     this.renderSpos();
     this.renderZoneDiv();
@@ -4635,7 +4684,8 @@ function wireScan(){
   $('scanRefresh').onclick = ()=>{ Scanner.seq++; Scanner.loading = false; Scanner.refresh(false); };
   $('scanInt').onchange = ()=>{ Scanner.interval = +$('scanInt').value; Scanner.save(); Scanner.paintStatus(); Scanner.schedule(); };
   // 見出しをタップで折りたたみ
-  const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderZoneDiv(); return true; };
+  const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderWave(); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderZoneDiv(); return true; };
+  $('scanWave').onclick = e=>{ fold(e); };
   $('scanSpos').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
   $('scanSetup').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
   $('scanZd').onclick = e=>{
