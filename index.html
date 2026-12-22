@@ -1003,8 +1003,9 @@ function w8Make(o){
   const select = (w, one, t, op, h, l, cl)=>{
     w.lastT = t;
     w.hs.push(h); w.ls.push(l); w.os.push(op); w.cs.push(cl); w.ts.push(t);
-    if (w.ts.length > look + 4){ w.hs.shift(); w.ls.shift(); w.os.shift(); w.cs.shift(); w.ts.shift(); }
-    const r = shslCalc(w.hs, w.ls, w.os, w.cs, look, ZL), n = w.ts.length;
+    if (w.ts.length > (o.base ? o.baseKeep : look + 4)){ w.hs.shift(); w.ls.shift(); w.os.shift(); w.cs.shift(); w.ts.shift(); }
+    // ZONEの基準：o.base があればそれ（GK_ZONE）、なければ Pine の f_calculate
+    const r = o.base ? o.base(w) : shslCalc(w.hs, w.ls, w.os, w.cs, look, ZL), n = w.ts.length;
     const d = r.dir, stamp = r.zI == null ? null : w.ts[r.zI];
     const same = stamp != null && w.origin != null && stamp === w.origin && w.d === d;
     w.d = d; w.valid = r.valid; w.top = r.zTop; w.bottom = r.zBot; w.origin = stamp;
@@ -1185,17 +1186,37 @@ function w8Compute(bars, p, ctx){
   }
   // ---- 複数監視：1分足と、H4・H1・M15（1本前の確定足を使う）----
   const get = (t, k)=>ctx && ctx.tfb ? ctx.tfb(t, k) : null;
-  let M = get('M1', W8_M1_BARS); const B4 = get('H4', 400), B1 = get('H1', 600), B15 = get('M15', 1000);
+  let M = get('M1', W8_M1_BARS); const B4 = get('H4', 400), B1 = get('H1', 700), B15 = get('M15', 1000);
   if (!M || !B4 || !B1 || !B15) return note('1分足・監視足を読み込み中…');
   if (ctx.now) M = M.filter(x=>x.t < ctx.now);   // リプレイ中は、その時刻より前の1分足だけ
   const nm = M.length - 1;                        // 確定した1分足は 0〜nm-1（最後は形成中）
   if (nm < 10) return note('1分足が足りません');
   const use = {use4:p.h4 !== 'しない', use1:p.h1 !== 'しない', use15:p.m15 !== 'しない'};
-  const ck = [ctx.sym, JSON.stringify(p), M[0].t, M[nm - 1].t, M[nm - 1].c, nm, B4.length && B4[0].t, B1.length && B1[0].t, B15.length && B15[0].t, bars[0].t, n, tf, G.serverOffset].join('|'), cid = 'm' + ctx.sym + tf;
+  // ZONEの基準。GK_ZONE：既存の GK_ZONE と同じ計算（SH/SLの判定方式・「終値で無効」の設定にも連動）
+  const useGK = typeof gkLaneCompute === 'function' && p.zoneBase !== 'Pine（TradingView版）';
+  const gkSig = useGK ? (S=>[S.pivotMode, S.stPeriod, S.stMult, !!S.zoneCloseInv].join(','))(gkSettings()) : '';
+  const ck = [ctx.sym, gkSig, JSON.stringify(p), M[0].t, M[nm - 1].t, M[nm - 1].c, nm, B4.length && B4[0].t, B1.length && B1[0].t, B15.length && B15[0].t, bars[0].t, n, tf, G.serverOffset].join('|'), cid = 'm' + ctx.sym + tf;
   const hit = w8Cache.get(cid); if (hit && hit.key === ck) return hit.out;
   const o = Object.assign({dowLookback:Math.max(50, Math.min(250, Math.round(+p.look) || 77)), spanN:Math.max(1, Math.min(15, Math.round(+p.spanN) || 2)), minSample:Math.max(1, Math.round(+p.minSample) || 10),
     requireQuality:p.quality === 'する', showTouch:p.touch !== '非表示', showRebound:p.reb !== '非表示', touchMode:p.touchMode || '初回のみ', detailTf:p.detailTf || '自動', freezeC:p.freezeC === 'する',
     widthMode:p.widthMode === 'tick' ? 'tick' : '比率', digits:dg}, use);
+  if (useGK){
+    const none = d=>({dir:d, zI:null, zTop:null, zBot:null, valid:0});
+    o.baseSig = 'gk:' + gkSig; o.baseKeep = GK_FETCH - 1;   // GK_ZONE の上位足と同じ本数（確定足）
+    // 監視足の確定足（w）に、形成中の足の代わりを1本足して GK_ZONE に渡す（GK_ZONE は確定足だけで判定する）
+    o.base = w=>{
+      const m = w.ts.length; if (m < GK_KEEP) return none(0);
+      const sec = TF_SEC[w.name], bs = new Array(m + 1);
+      for (let i = 0; i < m; i++) bs[i] = {t:w.ts[i], o:w.os[i], h:w.hs[i], l:w.ls[i], c:w.cs[i], v:0};
+      const lc = w.cs[m - 1]; bs[m] = {t:w.ts[m - 1] + sec, o:lc, h:lc, l:lc, c:lc, v:0};
+      const e = gkLaneCompute(bs, w.name), v = e.st;
+      if (!e.ready || e.dataError) return none(0);
+      const d = v.trendDirection === 1 ? 1 : v.trendDirection === -1 ? -1 : 0;
+      if (d === 0 || !(v.Zonecount > 0) || v.Zonetop == null || v.Zonebottom == null) return none(d);
+      const ob = e.bar(v.zzIndex), zI = ob ? w.ts.lastIndexOf(ob.t) : -1;   // ZONEの元の足
+      return zI < 0 ? none(d) : {dir:d, zI, zTop:v.Zonetop, zBot:v.Zonebottom, valid:v.Zonecount};
+    };
+  }
   // エンジンは銘柄ごとに持ち続ける。前回の続き（同じ設定・同じ先頭・最後に入れた足が同じ）なら、新しい1分足だけを足す
   const ek = [JSON.stringify(o), !!p._noWarm, ctx.now ? 'rp' : 'live', M[0].t, B4.length && B4[0].t, B1.length && B1[0].t, B15.length && B15[0].t].join('|');
   let E = w8Eng.get(ctx.sym);
@@ -1210,7 +1231,7 @@ function w8Compute(bars, p, ctx){
   if (fresh && !p._noWarm) for (const [w, Hb, sec, on] of mons){
     if (!on) continue;
     const k0 = kOf(Hb, sec, M[0].t);   // 最初の1分足が使う上位足（これは1分足の処理で入る）
-    for (let k = Math.max(0, k0 - (o.dowLookback + 4 + 50)); k < k0; k++) eng.warm(w, Hb[k], k + 1 < k0 ? Hb[k + 1] : null);
+    for (let k = Math.max(0, k0 - ((o.base ? o.baseKeep : o.dowLookback + 4) + 50)); k < k0; k++) eng.warm(w, Hb[k], k + 1 < k0 ? Hb[k + 1] : null);
   }
   const p4 = prevOf(B4, 14400), p1 = prevOf(B1, 3600), p15 = prevOf(B15, 900);
   // その1分足が入る上位足がまだ届いていなければ、そこで止めて次の回に続きから（上位足の取り直しは別のタイミングなので）
@@ -1266,7 +1287,7 @@ function w8Compute(bars, p, ctx){
   }
   if (p.table !== '非表示'){
     const first = M[0].t;
-    T.rows.push({span:`1分足 ${E.fed.toLocaleString('en-US')}本（${fmtT(first)}〜・日本時間）で計算。これより前に起点（A）があるZONEは「起点待ち」のままになります`, color:'#AFC5DD'});
+    T.rows.push({span:`1分足 ${E.fed.toLocaleString('en-US')}本（${fmtT(first)}〜・日本時間）で計算。ZONEの基準：${useGK ? 'GK_ZONE' : 'Pine（TradingView版）'}。これより前に起点（A）があるZONEは「起点待ち」のままになります`, color:'#AFC5DD'});
     out.panel = {grid:true, wide:true, small:p.font === '極小', rows:T.rows};
   }
   const st = w=>{ const r = w.snap; return {name:w.name, d:w.d, top:w.top, bottom:w.bottom, origin:w.origin, valid:w.valid, a:w.a, b:w.b, ia:w.ia, ib:w.ib, aStrict:w.aStrict, bStrict:w.bStrict, depth:w.depth, duration:w.duration, speedRatio:w.speedRatio,
@@ -1329,6 +1350,7 @@ const INDICATORS = [
       {key:'h4', label:'H4を監視', value:'する', options:['する', 'しない']},
       {key:'h1', label:'H1を監視', value:'する', options:['する', 'しない']},
       {key:'m15', label:'M15を監視', value:'する', options:['する', 'しない']},
+      {key:'zoneBase', label:'ZONEの基準（GK_ZONE＝既存のGK_ZONEと同じ計算。SH/SLの判定方式などGKの設定に連動）', value:'GK_ZONE', options:['GK_ZONE', 'Pine（TradingView版）']},
       {key:'detailTf', label:'詳細とABCを表示するZONE', value:'自動', options:['自動', 'H4', 'H1', 'M15']},
       {key:'drawTf', label:'内部波形の表示足', value:'M1', options:['H1', 'M15', 'M5', 'M1']},
       {key:'drawABC', label:'A・B・C、0/1ライン', value:'表示', options:['表示', '非表示']},
@@ -3987,9 +4009,9 @@ const Replay = {
 
   stepSec(){ return TF_SEC[this.stepTf]; },
   // 全データの取得（開始時点のスナップショットをキャッシュ）
-  get(key, tf){
-    const k = key + ':' + tf;
-    if (!this.cache[k]) this.cache[k] = G.src.history(key, tf, MAX_BARS).catch(e=>{ delete this.cache[k]; throw e; });
+  get(key, tf, n){
+    const more = n > MAX_BARS, k = key + ':' + tf + (more ? ':' + n : '');
+    if (!this.cache[k]) this.cache[k] = G.src.history(key, tf, more ? n : MAX_BARS).catch(e=>{ delete this.cache[k]; throw e; });
     return this.cache[k];
   },
   // t + sec <= T を満たす本数（二分探索）
@@ -5656,7 +5678,7 @@ class Panel {
     const id = tf + ':' + k; let c = this.tfc.m[id]; if (!c) c = this.tfc.m[id] = {bars:null, at:0, loading:false};
     if (!c.loading && Date.now() - (c.fail || 0) > 5000 && (!c.bars || (!Replay.active && Date.now() - c.at > 5000))){   // 失敗したら5秒あけてやり直す
       c.loading = true; const first = !c.bars, mine = this.tfc;
-      (Replay.active ? Replay.get(this.sym.key, tf) : G.src.history(this.sym.key, tf, first ? k : 5)).then(b=>{
+      (Replay.active ? Replay.get(this.sym.key, tf, k) : G.src.history(this.sym.key, tf, first ? k : 5)).then(b=>{
         if (this.tfc !== mine) return;
         if (first) c.bars = b.slice();
         else for (const x of b){ const i = c.bars.findIndex(y=>y.t === x.t); if (i >= 0) c.bars[i] = x; else if (!c.bars.length || x.t > c.bars[c.bars.length - 1].t) c.bars.push(x); }
