@@ -157,6 +157,16 @@
   .st-head{cursor:pointer;user-select:none} .st-head .fold{display:inline-block;width:14px;color:var(--muted)}
   #scanSpos{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:45vh;overflow:auto}
   #scanWave{padding:6px 10px 2px;border-bottom:1px solid var(--line);max-height:60vh;overflow:auto}
+  #scanTri .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanTri .st-head b{color:var(--warn);font-size:15px}
+  #scanTri .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
+  #scanTri .ws-wrap{overflow-x:auto;margin:0 0 4px}
+  #scanTri table{border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+  #scanTri th,#scanTri td{padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:right}
+  #scanTri th:first-child,#scanTri td:first-child,#scanTri th:nth-child(2),#scanTri td:nth-child(2),#scanTri th:nth-child(3),#scanTri td:nth-child(3),#scanTri th:nth-child(4),#scanTri td:nth-child(4){text-align:left}
+  #scanTri thead th{color:var(--muted);font-weight:600} #scanTri tbody tr{cursor:pointer} #scanTri tbody tr:hover{background:rgba(255,255,255,.04)}
+  #scanTri .up{color:#4fd1a5;font-weight:700} #scanTri .dn{color:#ff8a80;font-weight:700} #scanTri .hit{color:#F2C94C;font-weight:700} #scanTri .hold{color:var(--muted)}
+  #scanTri tr.done td{opacity:.72} #scanTri .big{font-weight:700;color:#fff}
+  #scanTri .ws-note{font-size:11.5px;color:var(--muted);line-height:1.6;padding:0 0 8px;white-space:normal}
   #scanWave .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanWave .st-head b{color:var(--warn);font-size:15px}
   #scanWave .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
   #scanWave .ws-wrap{overflow-x:auto;margin:0 0 8px} #scanWave .ws-cap{font-size:12px;color:var(--muted);margin:6px 0 2px;font-weight:600}
@@ -300,6 +310,7 @@
       <button id="scanRefresh">更新</button>
       <span id="scanStatus" class="note"></span>
     </div>
+    <div id="scanTri"></div>
     <div id="scanWave"></div>
     <div id="scanSetup"></div>
     <div id="scanSpos"></div>
@@ -4891,6 +4902,38 @@ const Scanner = {
     const pts = (x.price - x.entry) * x.side / pt - (sp != null ? sp : 0);
     return {v:fx ? pts / 10 : pts, unit:fx ? 'pips' : 'pt', sp};
   },
+  // 三角保合の反転予測（全銘柄・5分足以上）：VPSの通知プログラムが計算して /spos/_tri に書いたもの。行をタップでその銘柄・時間足のチャートへ
+  renderTri(){
+    const el = $('scanTri'); if (!el) return;
+    if (G.demo){ el.innerHTML = ''; el.style.display = 'none'; return; }
+    el.style.display = '';
+    const T = this.sposRemote && this.sposRemote._tri, open = store.get('scanTriOpen', true), ok = T && T.v === 1;
+    const rows = ok ? (T.rows || []).slice() : [], nT = rows.filter(r=>r.st !== '到達').length, nH = rows.length - nT;
+    let html = `<div class="st-head" data-fold="scanTriOpen"><span class="fold">${open ? '▼' : '▶'}</span>三角保合の反転予測（全銘柄・5分足以上）` + (ok ? `　追跡中 <b>${nT}</b> 件・到達 <b>${nH}</b> 件` : '') + `</div>`;
+    if (!open){ el.innerHTML = html; return; }
+    if (!ok){ el.innerHTML = html + `<div class="st-empty">まだ記録がありません（VPSの notifier.js を新しくして再起動すると表示されます）</div>`; return; }
+    const tfs = (T.tfs || []).map(t=>gkTFText(TF_SEC[t] / 60)).join('・'), at = new Date((T.at + 9 * 3600) * 1000), p2 = n=>String(n).padStart(2, '0');
+    const stale = Date.now() / 1000 - T.at > 300, when = `${p2(at.getUTCMonth() + 1)}/${p2(at.getUTCDate())} ${p2(at.getUTCHours())}:${p2(at.getUTCMinutes())}`;
+    const note = `<div class="ws-note">対象：${tfs}　SH/SLの判定：${T.how || ''}　更新：${when}${stale ? '　<span class="dn">（更新が止まっています。VPSの通知プログラムを確認してください）</span>' : ''}<br>` +
+      `予測価格＝ブレイク確定価格 ± 基準値幅 ÷ 純度。残り＝今の価格から予測価格まで。保留＝終値が確定価格より内側に戻っていて、純度が計算できない状態。` +
+      `追跡はブレイク後${T.max || 100}本まで。到達したものは${T.show || 30}本のあいだ残します。<b>検証中の仮説で、予測の精度は確認できていません。</b></div>`;
+    if (!rows.length){ el.innerHTML = html + `<div class="st-empty">今は追跡中の予測がありません</div>` + note; return; }
+    const meta = {}; for (const s of G.symbols) meta[s.key] = s;
+    const ord = r=>r.st === '到達' ? 1 : 0;
+    rows.sort((a, b)=>ord(a) - ord(b) || (ord(a) ? b.rt - a.rt : b.bt - a.bt));
+    const body = rows.map(r=>{
+      const m = meta[r.s] || {name:r.s, digits:3}, dg = m.digits, px = v=>v == null ? '—' : (+v).toFixed(dg), up = r.d > 0, hit = r.st === '到達';
+      const fx = dg === 3 || dg === 5, mul = fx ? Math.pow(10, dg - 1) : Math.pow(10, dg), pip = v=>fx ? (v * mul).toFixed(1) + 'pips' : Math.round(v * mul) + 'pt';
+      const cur = T.px && T.px[r.s], left = hit || r.pred == null || cur == null ? null : r.d * (r.pred - cur);
+      const stc = hit ? 'hit' : r.st === '保留' ? 'hold' : '';
+      return `<tr data-sym="${r.s}" data-tf="${r.tf}"${hit ? ' class="done"' : ''}><td>${m.name}</td><td>${gkTFText(TF_SEC[r.tf] / 60)}</td>` +
+        `<td class="${up ? 'up' : 'dn'}">${up ? '▲上抜け' : '▼下抜け'}</td><td class="${stc}">${hit ? '◎到達' : r.st}</td>` +
+        `<td class="big">${r.pred == null ? '—' : px(r.pred)}</td><td>${hit ? '—' : left == null ? '—' : pip(left)}</td>` +
+        `<td>${r.pe == null ? '—' : (r.pe * 100).toFixed(1) + '%'}</td><td>${px(r.base)}</td><td>${px(r.C)}</td><td>${pip(r.W)}</td>` +
+        `<td>${r.el}本</td><td>${fmtJst(r.bt)}</td><td>${hit && r.rt ? fmtJst(r.rt).split(' ')[1] : ''}</td><td>${r.n || ''}</td></tr>`;
+    }).join('');
+    el.innerHTML = html + `<div class="ws-wrap"><table><thead><tr><th>銘柄</th><th>足</th><th>ブレイク</th><th>状態</th><th>予測価格</th><th>残り</th><th>純度</th><th>基準予測</th><th>確定価格</th><th>基準値幅</th><th>経過</th><th>ブレイク時刻</th><th>到達</th><th>三角</th></tr></thead><tbody>${body}</tbody></table></div>` + note;
+  },
   // Waveの過去実績（検証）：VPSの通知プログラムが1分足を最大20万本さかのぼって集計したもの（/spos/_wave）
   //   値は [件数, B先行の件数, 損益の合計(R), RRの中央値]。c＝候補になった時点で入る（通知と同じ）、o＝比較の基準（すべてのZONEに接触時点で入る）
   renderWave(){
@@ -4959,6 +5002,7 @@ const Scanner = {
   },
   render(){
     if (!this.on) return;
+    this.renderTri();
     this.renderWave();
     this.renderSetups();
     this.renderSpos();
@@ -4982,8 +5026,9 @@ function wireScan(){
   $('scanRefresh').onclick = ()=>{ Scanner.seq++; Scanner.loading = false; Scanner.refresh(false); };
   $('scanInt').onchange = ()=>{ Scanner.interval = +$('scanInt').value; Scanner.save(); Scanner.paintStatus(); Scanner.schedule(); };
   // 見出しをタップで折りたたみ
-  const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderWave(); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderZoneDiv(); return true; };
+  const fold = e=>{ const h = e.target.closest('.st-head[data-fold]'); if (!h) return false; store.set(h.dataset.fold, !store.get(h.dataset.fold, true)); Scanner.renderTri(); Scanner.renderWave(); Scanner.renderSetups(); Scanner.renderSpos(); Scanner.renderZoneDiv(); return true; };
   $('scanWave').onclick = e=>{ fold(e); };
+  $('scanTri').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, tr.dataset.tf); };
   $('scanSpos').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
   $('scanSetup').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
   $('scanZd').onclick = e=>{
