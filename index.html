@@ -1425,26 +1425,16 @@ function triPurity(F, R){
 function triFlowAdd(f, d){ f.F += Math.max(f.dir * d, 0); f.R += Math.max(-f.dir * d, 0); }
 // 反転予測価格。pe＝計算に使う純度（下限補正後）
 function triTarget(C, W, pe, dir){ return C + dir * W / pe; }
-// 検証用：実際の反転価格の選び方（条件を変えるときはここ）。cands＝ブレイク後に確定した、ブレイク方向へ進んだ側のSH/SL（確定した順）
-function triPickReversal(cands, dir, rule){
-  if (!cands.length) return null;
-  if (rule === 'far') return cands.reduce((m, q)=>dir * (q.price - m.price) > 0 ? q : m);   // 一番遠いもの
-  return cands[0];                                                                          // 最初に確定したもの
-}
-// ブレイクが確定した足 e で、追跡を始める。np＝この時点で確定しているSH/SLの数
-function triFcStart(t, bars, e, np){
+// ブレイクが確定した足 e で、追跡を始める
+function triFcStart(t, bars, e){
   const dir = t.end === 'up' ? 1 : -1, A = t.pts[0].price, C = bars[e].c, W = Math.abs(A - C);
   if (!(W > 0)) return null;   // 基準値幅が0なら予測しない
   const base = triTarget(C, W, 1, dir);
   return {dir, A, aK:t.pts[0].k, B:C, C, W, k0:e, F:0, R:0, p:1, pe:1, base, pred:base, state:'有効',
-    hist:[{k:e, F:0, R:0, p:1, pe:1, pred:base}], reach:null, cands:[], rev:null, np, lastK:e, done:false, doneK:null};
+    hist:[{k:e, F:0, R:0, p:1, pe:1, pred:base}], reach:null, lastK:e, done:false, doneK:null};
 }
-// 確定足 e（ブレイクの次の足以降）まで進める。piv＝その時点で確定しているSH/SL。o＝{floor, minP, maxBars, revRule}
-function triFcStep(f, bars, e, piv, o){
-  // 検証用の逆算純度：新しく確定したSH/SLのうち、ブレイク方向へ進んだ側のものを候補にする（予測の計算には使わない）
-  for (; f.np < piv.length; f.np++){ const q = piv[f.np]; if (q.type === f.dir && q.k >= f.k0 && f.dir * (q.price - f.C) > 0) f.cands.push(q); }
-  const x = triPickReversal(f.cands, f.dir, o.revRule);
-  if (x && (!f.rev || f.rev.k !== x.k)){ const range = Math.abs(x.price - f.C); f.rev = {k:x.k, price:x.price, range, purity:f.W / range, foundK:e}; }
+// 確定足 e（ブレイクの次の足以降）まで進める。o＝{floor, minP, maxBars}
+function triFcStep(f, bars, e, o){
   if (!f.reach){
     // 到達の判定：前の足が確定した時点の予測価格と、この足の高値・安値
     if (f.pred != null && (f.dir > 0 ? bars[e].h >= f.pred : bars[e].l <= f.pred)){ f.reach = {k:e, price:f.pred}; f.state = '到達'; }
@@ -1458,10 +1448,10 @@ function triFcStep(f, bars, e, piv, o){
     }
   }
   f.lastK = e;
-  if (e - f.k0 >= o.maxBars || (f.reach && f.rev && o.revRule !== 'far')){ f.done = true; f.doneK = e; }
+  if (f.reach || e - f.k0 >= o.maxBars){ f.done = true; f.doneK = e; }   // 追跡の終わり：到達したとき、または決めた本数がたったとき
 }
 
-// bars[0..nc-1]（確定足）を1本ずつ進めて三角保合を探す。o＝{st, prov, wedge}（＋反転予測：fc, floor, minP, maxBars, revRule）
+// bars[0..nc-1]（確定足）を1本ずつ進めて三角保合を探す。o＝{st, prov, wedge}（＋反転予測：fc, floor, minP, maxBars）
 function triScan(bars, nc, o){
   const P = triPivotStepper(bars, o.st), pats = [];
   let cur = null, lastD = -1, seen = '';
@@ -1472,14 +1462,14 @@ function triScan(bars, nc, o){
   const tracks = [];   // ブレイク後の反転予測を追跡中のもの（三角ごとに独立）
   for (let e = 0; e < nc; e++){
     P.step(e);
-    for (let i = tracks.length - 1; i >= 0; i--){ triFcStep(tracks[i], bars, e, P.piv, o); if (tracks[i].done) tracks.splice(i, 1); }
+    for (let i = tracks.length - 1; i >= 0; i--){ triFcStep(tracks[i], bars, e, o); if (tracks[i].done) tracks.splice(i, 1); }
     if (cur){
       grow(cur);
       const u = cur.U(e), l = cur.L(e), cl = bars[e].c;
       if (u <= l) cur.end = 'apex'; else if (cl > u) cur.end = 'up'; else if (cl < l) cur.end = 'down';
       if (!cur.end) continue;
       cur.endK = e; cur.tail = tail(cur, e);
-      if (o.fc && cur.end !== 'apex'){ cur.fc = triFcStart(cur, bars, e, P.piv.length); if (cur.fc) tracks.push(cur.fc); }
+      if (o.fc && cur.end !== 'apex'){ cur.fc = triFcStart(cur, bars, e); if (cur.fc) tracks.push(cur.fc); }
       cur = null;
     }
     const q = P.piv, m = q.length, pd = P.pend();
@@ -1508,11 +1498,11 @@ function triCompute(bars, p, ctx){
   const how = own ? `スーパートレンド（${st.period}・${st.mult}）` : st ? `GK_ZONE（スーパートレンド ${st.period}・${st.mult}）` : 'GK_ZONE（ZigZag）';
   const cid = [ctx && ctx.sym, ctx && ctx.tf].join('|');
   const fcOn = p.fc !== '非表示', floor = p.floor === 'ON', minP = Math.min(1, Math.max(1e-6, +p.minP || 0.25));
-  const maxBars = Math.max(1, parseInt(p.maxBars, 10) || 100), revRule = p.revRule === '一番遠いSH/SL' ? 'far' : 'first';
-  const ck = [how, p.prov, p.wedge, fcOn, floor, minP, maxBars, revRule, bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc].join('|');
+  const maxBars = Math.max(1, parseInt(p.maxBars, 10) || 100);
+  const ck = [how, p.prov, p.wedge, fcOn, floor, minP, maxBars, bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc].join('|');
   let R = triCache.get(cid);
   if (!R || R.key !== ck){
-    R = triScan(bars, nc, {st, prov:p.prov !== 'しない', wedge:p.wedge === '含める', fc:fcOn, floor, minP, maxBars, revRule}); R.key = ck;
+    R = triScan(bars, nc, {st, prov:p.prov !== 'しない', wedge:p.wedge === '含める', fc:fcOn, floor, minP, maxBars}); R.key = ck;
     triCache.set(cid, R); if (triCache.size > 12) triCache.delete(triCache.keys().next().value);
   }
   const A = (hex, a)=>{ const v = parseInt(hex.slice(1), 16); return `rgba(${v >> 16 & 255},${v >> 8 & 255},${v & 255},${a})`; };
@@ -1556,7 +1546,6 @@ function triCompute(bars, p, ctx){
     if (f.reach) out.shapes.segs.push({i1:f.k0, i2:f.reach.k, price:f.reach.price, color:col, width:2, text:txt ? '到達 ' + px(f.reach.price) : ''});
     else if (!f.done && f.pred != null) out.shapes.segs.push({i1:f.k0, i2:to, price:f.pred, color:col, width:2, text:'予測 ' + px(f.pred) + '（純度' + pct(f.pe) + '）'});
     if (f.reach) out.labels.push({index:f.reach.k, position:f.dir > 0 ? 'above' : 'below', text:'◎到達', color:f.dir > 0 ? '#17846A' : '#B6423C', textColor:'#fff'});
-    if (f.rev) out.shapes.segs.push({i1:f.rev.k, i2:f.rev.k, price:f.rev.price, color:'#c9a0ff', text:'X 逆算' + f.rev.purity.toFixed(2)});   // 検証用：実際の反転と逆算純度
   }
   // 右上の表
   const rows = [], lastEnd = ended.length ? ended[ended.length - 1] : null;
@@ -1587,7 +1576,6 @@ function triCompute(bars, p, ctx){
     R2('純度 P', pv, '延伸倍率 1/P', f.pe == null ? '—' : '×' + (1 / f.pe).toFixed(2), f.p == null ? '#A8B8CA' : '#fff');
     R2('基準予測', px(f.base), '補正後予測', f.pred == null ? '保留' : px(f.pred), '#fff', f.pred == null ? '#A8B8CA' : dc);
     R2('残り値幅', f.reach ? '到達済み' : f.pred == null ? '—' : px(f.dir * (f.pred - cur)), '経過本数', el + '本');
-    R2('逆算純度(検証)', f.rev ? f.rev.purity.toFixed(2) : '未確定', '実際の反転', f.rev ? px(f.rev.price) : '—', '#c9a0ff', '#c9a0ff');
     out.panel = {rows:g, grid:true};
   }
   out.state = {tri:{pats:R.pats, piv:R.piv, pend:R.pend, how}};
@@ -1687,7 +1675,6 @@ const INDICATORS = [
       {key:'floor', label:'純度の下限補正', value:'OFF', options:['OFF', 'ON']},
       {key:'minP', label:'純度の下限値（下限補正がONのとき。0〜1）', value:0.25},
       {key:'maxBars', label:'反転予測を追跡する本数（ブレイク後）', value:'100', options:['50', '100', '200', '300']},
-      {key:'revRule', label:'逆算純度に使う実際の反転（検証用）', value:'最初のSH/SL', options:['最初のSH/SL', '一番遠いSH/SL']},
     ],
     compute(bars, p, TA, ctx){ return triCompute(bars, p, ctx); }
   },
