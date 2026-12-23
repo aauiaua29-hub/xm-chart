@@ -1551,15 +1551,10 @@ function triCompute(bars, p, ctx){
     out.shapes.segs.push({i1:f.aK, i2:f.aK, price:f.A, color:'#c9ced6', text:'A'});                                                             // ① A地点
     out.shapes.segs.push({i1:f.k0, i2:to, price:f.C, color:'#c9ced6', width:1, dot:true, text:txt ? 'B 確定 ' + px(f.C) : 'B'});                  // ②③ B地点＝ブレイク確定価格
     out.shapes.segs.push({i1:f.k0, i2:to, price:f.base, color:'#8b95a5', width:1, dash:true, text:txt ? '基準 ' + px(f.base) : ''});              // ④ 基準の反転予測（純度1.0）
-    // ⑤⑥ 純度補正後の予測。足ごとの値を階段状に残す（保留の足は描かず、またいで繋がない）
-    const H = f.hist;
-    for (let i = 0; i < H.length; i++){
-      const h = H[i]; if (h.pred == null) continue;
-      const isLast = i === H.length - 1, k2 = isLast ? (f.reach ? f.reach.k : to) : H[i + 1].k;
-      out.shapes.segs.push({i1:h.k, i2:Math.max(k2, h.k), price:h.pred, color:col, width:2,
-        text:isLast && txt ? (f.reach ? '到達 ' : '予測 ') + px(h.pred) + '（純度' + pct(h.pe) + '）' : ''});
-      if (!isLast && H[i + 1].pred != null && H[i + 1].pred !== h.pred) out.shapes.segs.push({i1:k2, i2:k2, price:h.pred, price2:H[i + 1].pred, color:col, width:1});
-    }
+    // ⑤ 純度補正後の予測：今の予測だけを1本の横線で（過去の推移は描かない。足ごとの値は f.hist に残してある）
+    //    到達したものは、到達した価格の横線を残す。保留中と、到達しないまま追跡が終わったものは描かない
+    if (f.reach) out.shapes.segs.push({i1:f.k0, i2:f.reach.k, price:f.reach.price, color:col, width:2, text:txt ? '到達 ' + px(f.reach.price) : ''});
+    else if (!f.done && f.pred != null) out.shapes.segs.push({i1:f.k0, i2:to, price:f.pred, color:col, width:2, text:'予測 ' + px(f.pred) + '（純度' + pct(f.pe) + '）'});
     if (f.reach) out.labels.push({index:f.reach.k, position:f.dir > 0 ? 'above' : 'below', text:'◎到達', color:f.dir > 0 ? '#17846A' : '#B6423C', textColor:'#fff'});
     if (f.rev) out.shapes.segs.push({i1:f.rev.k, i2:f.rev.k, price:f.rev.price, color:'#c9a0ff', text:'X 逆算' + f.rev.purity.toFixed(2)});   // 検証用：実際の反転と逆算純度
   }
