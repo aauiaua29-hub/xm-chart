@@ -5457,6 +5457,148 @@ const G = {
 })();
 function savePaneCfg(){ store.set('panes', G.paneCfg); }
 
+// XM chart extension. Put this file's contents BEFORE "const indState = {};" in the chart script.
+// Inputs to scan() are confirmed OHLC candles only. compute() strips the chart's last forming bar.
+const XMReversalV21 = (() => {
+  const coeff = [1.335173, .011521, -.232010, .117757, -1.247779, .244230, -.108711];
+  const limit = (x,a,b)=>Math.max(a,Math.min(x,b));
+  const signExtreme = (b,s)=>s===1 ? b.h : -b.l;
+  function predict(b,i) {
+    if(i<24 || i>=b.length) return null;
+    const c=b[i].c, s=c>b[i-6].c?1:-1, f=signExtreme(b[i],s);
+    let tr=0,tr4=0,path=0,far=-Infinity;
+    for(let j=i-24;j<=i;j++) {
+      if(j<i){
+        const e=signExtreme(b[j],s);
+        if(j>=i-6 && e>=s*c) return null;
+        far=Math.max(far,e);
+      }
+      if(j>=i-19){
+        const d=Math.max(b[j].h,b[j-1].c)-Math.min(b[j].l,b[j-1].c);
+        tr+=d;
+        if(j>=i-3) tr4+=d;
+      }
+      if(j>=i-5)path+=Math.abs(b[j].c-b[j-1].c);
+    }
+    const A=tr/20, move=s*(c-b[i-6].c)/A, wick=(f-s*c)/A;
+    if(!(A>0 && path>0 && tr4>0 && move>=1-1e-9 && wick<=.5+1e-9))return null;
+    const efficiency=Math.abs(c-b[i-6].c)/path;
+    const acceleration=s*((c-b[i-2].c)/2-(b[i-2].c-b[i-6].c)/4)/A;
+    const volatility=Math.log((tr4/4)/A), wall=limit((far-f)/A,0,3);
+    const factors=[move,efficiency,acceleration,wick,volatility,wall];
+    const q50=limit(factors.reduce((a,x,k)=>a+x*coeff[k+1],coeff[0]),.45,3);
+    const F=s*f, px=F+s*.45*A;
+    return {i,t:b[i].t,s,F,A,c,px,low:px-.4*A,high:px+.4*A,q50,qpx:F+s*q50*A,factors};
+  }
+  // Evaluating a prefix does not use later candles. A close is last in the candle.
+  function track(b,p,end=b.length-1){
+    const {i,s,A,F}=p;
+    let far=s*F, peak=0, stop=0, turned=false, gate='none', touch=0, invalid=0;
+    for(let j=i+1;j<=Math.min(i+12,end,b.length-1);j++){
+      const e=signExtreme(b[j],s), z=(e-s*F)/A;
+      stop=j-i;
+      if(e>far){far=e;peak=stop;}
+      if(z>.85+1e-9&&!invalid)invalid=stop;
+      turned=far-s*b[j].c>=1.25*A-1e-10;
+      if(!touch&&z>=.05-1e-9){
+        touch=stop;
+        gate=invalid?'over':turned?'already':stop===12?'limit':s*(b[j].c-F)<=0?'back':'outside';
+      }
+      if(turned)break;
+    }
+    const r=(far-s*F)/A, done=turned||stop===12;
+    const state=invalid?'beyond':!done?'open':!touch?'short':turned?'hit':'timeout';
+    return {peak,stop,turned,gate,touch,invalid,r,actual:s*far,done,state,confirm:s*(far-1.25*A)};
+  }
+  const words={pending:'次足待ち',reached:'中心到達済み',finished:'反転確定済み',watch:'帯の前・加速警戒',wait:'帯の前・保留',pull:'失速・反転注意',push:'突破警戒',pass:'帯内・保留'};
+  const results={X:'加速突破',B:'その他の突破',cross:'突破・速度確認中',early:'中心手前で反転',strict:'中心到達後に反転',open:'追跡中',short:'未到達',timeout:'時間切れ'};
+  function decide(p,b){
+    if(!b)return {stage:'pending'};
+    const {s,A,F}=p, m=(signExtreme(b,s)-s*F)/A,x=s*(b.c-F)/A;
+    const v=p.factors[0]/6,w=p.factors[3],K=Math.min(Math.max(.85,2*v-w)-x,(Math.max(.85,3*v-w)-x)/2);
+    const stage=m>=.45-1e-9?'reached':(Math.max(0,m)-x)*A>=1.25*A-1e-10?'finished':
+      m<.05-1e-9?(K<.60-1e-9?'watch':'wait'):x<=-.30+1e-9?'pull':x>=.15-1e-9?'push':'pass';
+    return {m,x,v,w,K,stage};
+  }
+  function earlyWarning(p,minutes,sec,closedUntil){
+    // Never read OHLC of a minute whose closing time is not known to have passed.
+    if(!minutes||!sec||sec<=60||!Number.isFinite(closedUntil))return {status:'unavailable'};
+    const start=p.t+sec;
+    let lo=0,hi=minutes.length;
+    while(lo<hi){const mid=(lo+hi)>>1;if(minutes[mid].t<start)lo=mid+1;else hi=mid;}
+    for(let j=1;j<sec/60;j++){
+      const t=start+60*(j-1);
+      if(t+60>closedUntil)return {status:'pending'};
+      const b=minutes[lo+j-1];
+      if(!b||b.t!==t)return {status:'missing'};
+      const m=(signExtreme(b,p.s)-p.s*p.F)/p.A,x=p.s*(b.c-p.F)/p.A;
+      if(m>=.45-1e-9)return {status:'past'};
+      if(x>=.15-1e-9)return {status:'alert',j,m,x,at:t+60};
+    }
+    return {status:'none'};
+  }
+  function assess(b,p,end=b.length-1){
+    const u=track(b,p,end);
+    let accel=0;
+    for(let j=1;j<=Math.min(3,u.stop);j++){
+      const c=b[p.i+j].c;
+      if(p.s*(c-p.F)/p.A>.85+1e-9&&p.s*(c-p.c)/p.A/j>p.factors[0]/6+1e-9){accel=j;break;}
+    }
+    const outcome=u.state==='beyond'?(accel?'X':u.stop>=3||u.turned?'B':'cross'):u.state==='hit'?(u.r>=.45-1e-9?'strict':'early'):u.state;
+    return {...u,accel,outcome};
+  }
+  function scan(b){
+    let a=[];
+    for(let i=24;i<b.length;i++){
+      const p=predict(b,i);if(!p)continue;
+      a.push({...p,...decide(p,b[i+1]),...assess(b,p)});i+=12;
+    }
+    return a;
+  }
+  function compute(bars,settings,TA,ctx={}){
+    const out={lines:[],labels:[],shapes:{boxes:[],segs:[],polys:[]}};
+    const a=scan(bars.slice(0,-1)),q=a[a.length-1],last=bars.length-1,fmt=x=>x.toFixed(ctx.digits??5);
+    const sec=({M5:300,M15:900,M30:1800,H1:3600})[ctx.tf];
+    const m1=settings.fast==='有効'&&sec&&ctx.ltf?ctx.ltf('M1'):null;
+    // The timestamp of the latest M1 bar proves all earlier M1 bars are closed.
+    const time=m1?.length?Math.min(m1[m1.length-1].t,ctx.now??Infinity):0;
+    for(const t of a.slice(-Number(settings.count||5))){
+      const up=t.s>0,color=up?'#ffc482':'#55d6c8',i=t.i;
+      const to=t.invalid?i+t.invalid:t.done?i+t.stop:last;
+      out.shapes.boxes.push({i1:i,i2:to,top:t.high,bot:t.low,border:color,fill:up?'rgba(255,186,105,.14)':'rgba(67,216,194,.12)'});
+      out.shapes.segs.push({i1:i,i2:to,price:t.px,color,width:2,over:!t.invalid&&!t.done?Math.max(0,12-(last-i)):0});
+      out.labels.push({index:i,position:up?'above':'below',text:(up?'天井 ':'底 ')+fmt(t.px),color:up?'#80531b':'#176d5c'});
+      t.early=earlyWarning(t,m1,sec,time);
+      const alerts=[];
+      if(t.early.status==='alert')alerts.push('+'+t.early.j+'分警戒');
+      if(['watch','pull','push'].includes(t.stage))alerts.push(words[t.stage]);
+      if(alerts.length)out.labels.push({index:i+1,position:up?'below':'above',text:alerts.join(' / '),color:t.stage==='pull'?'#117762':'#aa4b45'});
+      if(settings.mark==='表示'&&!['open','cross'].includes(t.outcome)){
+        const j=t.accel||(t.outcome==='B'?Math.max(t.invalid,Math.min(t.stop,3)):t.stop);
+        out.labels.push({index:i+j,position:up?'above':'below',text:results[t.outcome],color:t.state==='hit'?'#1c7168':'#535e79'});
+      }
+    }
+    if(q){
+      const txt={missing:'履歴不足',pending:'観測中',past:'中心到達',unavailable:'対象外・未取得',none:'警戒なし',alert:'+'+q.early.j+'分で警戒'};
+      out.panel={grid:true,rows:[
+        {span:'反転・突破 v2.1　'+(q.s>0?'天井':'底')+' '+fmt(q.px),color:'#f9cc79',head:true},
+        {span:'候補帯 '+fmt(q.low)+' 〜 '+fmt(q.high),color:'#a3daef'},
+        {span:'1分足　'+txt[q.early.status],color:'#e4c3ac'},
+        {span:'1本後　'+words[q.stage],color:'#e0f2fe'},
+        {span:['pending','reached','finished'].includes(q.stage)?'事前判定なし':'m '+q.m.toFixed(2)+'　x '+q.x.toFixed(2)+'　K '+q.K.toFixed(2),color:'#b8cee8'},
+        {span:results[q.outcome],color:'#d2d7e8'}]};
+    }
+    return out;
+  }
+  return {predict,track,decide,earlyWarning,assess,scan,compute,words,results};
+})();
+if(typeof INDICATORS!=='undefined')INDICATORS.push({
+  id:'xmturn21',name:'反転・突破 v2.1（中心到達前の判定）',pane:'main',chip:'予測',chipPanel:true,defaultOn:false,
+  params:[{key:'count',label:'表示件数',value:'5',options:['1','3','5','10','20']},{key:'fast',label:'1分足の早期警戒',value:'有効',options:['有効','無効']},{key:'mark',label:'事後の判定結果',value:'非表示',options:['表示','非表示']}],
+  compute:XMReversalV21.compute
+});
+if(typeof module!=='undefined'&&module.exports)module.exports=XMReversalV21;
+
 const indState = {};
 (function initIndState(){
   const saved = store.get('ind', {});
