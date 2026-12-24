@@ -1819,6 +1819,81 @@ function gkEntCompute(bars, ctx){
 }
 
 /* =====================================================================
+ *  トレンドライン（SH/SL 左右2本・ZigZag）
+ *  ・SH＝左右2本のどの足よりも高い高値、SL＝左右2本のどの足よりも安い安値（同じ値は数えない）。右の2本が確定してから使う
+ *  ・SHとSLが交互に並ぶようにする（GK_ZONE の ZigZag と同じ手順）：
+ *      同じ種類が続いたら、より高いSH／より安いSLだけを残す。反対の種類が出た時点で、残していた点が確定
+ *      最後の1点は、まだ入れ替わるかもしれない点（暫定）
+ *  ・SLが切り上がった2点（SL2 > SL1）を結んでトレンドライン。SHは切り下がった2点（SH2 < SH1）。SHの向きは設定で変えられる
+ *  ・線は2点目より後で終値が線を抜けるまで右へ伸ばす（SLの線＝下抜け、SHの線＝上抜け）
+ *  ・今の線＝SH・SLそれぞれ、まだ抜けていない線のうち一番新しいもの（濃く表示）。それ以外は過去の線（薄く表示）
+ * ===================================================================== */
+const trlCache = new Map();
+// 交互に並んだSH/SL。bars[0..nc-1] が確定足。n2＝左右の本数。戻り値 {piv:確定した点, pend:暫定の点}（点＝{type:1|-1, k, price}）
+function trlPivots(bars, nc, n2){
+  const piv = []; let pend = null;
+  for (let k = n2; k + n2 <= nc - 1; k++){
+    let hi = true, lo = true;
+    for (let i = 1; i <= n2; i++){
+      if (!(bars[k].h > bars[k - i].h && bars[k].h > bars[k + i].h)) hi = false;
+      if (!(bars[k].l < bars[k - i].l && bars[k].l < bars[k + i].l)) lo = false;
+    }
+    if (!hi && !lo) continue;
+    const type = hi ? 1 : -1, price = hi ? bars[k].h : bars[k].l;
+    if (!pend){ pend = {type, k, price}; continue; }
+    if (pend.type !== type){ piv.push(pend); pend = {type, k, price}; }
+    else if (type === 1 ? price > pend.price : price < pend.price) pend = {type, k, price};
+  }
+  return {piv, pend};
+}
+// 同じ種類の隣り合う2点を結ぶ線。type＝1（SH）／-1（SL）、up＝true なら2点目が高いとき、false なら安いときに引く
+// 戻り値 [{a, b, at(j)＝足 j での線の価格, end＝終値が線を抜けた足（まだなら null）, prov＝2点目が暫定}]
+function trlLines(bars, nc, pts, type, up){
+  const out = [];
+  for (let i = 1; i < pts.length; i++){
+    const a = pts[i - 1], b = pts[i];
+    if (b.k <= a.k || !(up ? b.price > a.price : b.price < a.price)) continue;
+    const s = (b.price - a.price) / (b.k - a.k), at = j=>a.price + s * (j - a.k);
+    let end = null;
+    for (let j = b.k + 1; j < nc; j++){ const c = bars[j].c; if (type === -1 ? c < at(j) : c > at(j)){ end = j; break; } }
+    out.push({a, b, at, end, prov:!!b.prov});
+  }
+  return out;
+}
+function trlCompute(bars, p, ctx){
+  const out = {lines:[], labels:[], shapes:{boxes:[], segs:[], polys:[]}};
+  const n = bars.length, nc = n - 1;   // 確定した足は 0〜n-2（一番右は形成中）
+  const n2 = Math.max(1, Math.min(10, Math.round(+p.span) || 2));
+  if (nc < n2 * 2 + 3) return out;
+  const shUp = p.shDir === '切り上げ（SH2がSH1より高い）';
+  const cid = [ctx && ctx.sym, ctx && ctx.tf].join('|'), ck = [n2, shUp, bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc].join('|');
+  let R = trlCache.get(cid);
+  if (!R || R.key !== ck){
+    const P = trlPivots(bars, nc, n2), all = P.piv.concat(P.pend ? [Object.assign({prov:true}, P.pend)] : []);
+    R = {key:ck, all, sl:trlLines(bars, nc, all.filter(q=>q.type === -1), -1, true), sh:trlLines(bars, nc, all.filter(q=>q.type === 1), 1, shUp)};
+    trlCache.set(cid, R); if (trlCache.size > 12) trlCache.delete(trlCache.keys().next().value);
+  }
+  const last = n - 1, past = Math.max(0, parseInt(p.past, 10) || 0), ext = p.ext !== '2点の間だけ';
+  // ZigZag の折れ線（最後の点線は暫定）と、SH/SL の文字
+  if (p.zz !== '非表示') for (let i = 1; i < R.all.length; i++){ const a = R.all[i - 1], b = R.all[i]; out.shapes.segs.push({i1:a.k, i2:b.k, price:a.price, price2:b.price, color:'#56617a', width:1, dot:!!b.prov}); }
+  if (p.mark === '表示') for (const q of R.all) out.labels.push({index:q.k, position:q.type === 1 ? 'above' : 'below', text:(q.type === 1 ? 'SH' : 'SL') + (q.prov ? '?' : ''), color:q.type === 1 ? '#5a2f2d' : '#1f4a44', textColor:'#e8edf3'});
+  const draw = (list, rgb)=>{
+    let cur = null; for (let i = list.length - 1; i >= 0 && !cur; i--) if (list[i].end == null) cur = list[i];   // 今の線＝まだ抜けていない線のうち、一番新しいもの
+    const old = list.filter(L=>L !== cur), show = old.slice(Math.max(0, old.length - past)).concat(cur ? [cur] : []);
+    for (const L of show){
+      const now = L === cur;
+      // 今の線は、少し先（右の余白）まで伸ばす。過去の線は、抜けた足まで（まだ抜けていなければ今の足まで）
+      const to = !ext ? L.b.k : L.end != null ? L.end : now ? last + 30 : last, i2 = Math.min(to, last), over = to - i2;
+      out.shapes.segs.push({i1:L.a.k, i2, over, price:L.a.price, price2:L.at(to), color:now ? `rgb(${rgb})` : `rgba(${rgb},.32)`, width:now ? 2 : 1, dash:now && L.prov});
+    }
+  };
+  draw(R.sl, '38,166,154');    // SLの線（切り上げ）：緑
+  draw(R.sh, '239,83,80');     // SHの線：赤
+  out.state = {trl:R};
+  return out;
+}
+
+/* =====================================================================
  *  インジケーター定義
  *  ---------------------------------------------------------------------
  *  bars は古い順の配列：{ t, o, h, l, c, v }（Pineの time/open/high/low/close/volume）
@@ -1919,6 +1994,19 @@ const INDICATORS = [
   { id:'gkent', name:'GK_ZONE エントリー手法', pane:'main', defaultOn:false, hidden:true, chip:'手法', chipPanel:true, params:[],
     auto:()=>!!(indState.gk && indState.gk.on && GKENT_METHODS[String(gkSettings().entMethod || 'off')]),
     compute(bars, p, TA, ctx){ return gkEntCompute(bars, ctx); }
+  },
+
+  // トレンドライン（SH/SL＝左右2本、ZigZagのように交互。SLの切り上げ・SHの切り下げを結ぶ。計算は trlCompute）
+  { id:'trl', name:'トレンドライン（SH/SL 左右2本・ZigZag）', pane:'main', defaultOn:false,
+    params:[
+      {key:'span', label:'SH/SLの左右の本数', value:2},
+      {key:'shDir', label:'SHの線を引くとき', value:'切り下げ（SH2がSH1より安い）', options:['切り下げ（SH2がSH1より安い）', '切り上げ（SH2がSH1より高い）']},
+      {key:'ext', label:'線の長さ', value:'抜けるまで伸ばす', options:['抜けるまで伸ばす', '2点の間だけ']},
+      {key:'past', label:'過去の線を表示する数（SH・SLそれぞれ）', value:'5', options:['0', '3', '5', '10', '20', '50']},
+      {key:'zz', label:'ZigZagの折れ線', value:'表示', options:['表示', '非表示']},
+      {key:'mark', label:'SH/SLの文字', value:'非表示', options:['非表示', '表示']},
+    ],
+    compute(bars, p, TA, ctx){ return trlCompute(bars, p, ctx); }
   },
 
   // ↓↓↓ ここに自作インジケーターを追加 ↓↓↓
