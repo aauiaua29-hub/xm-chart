@@ -140,6 +140,7 @@
   #scanSetup .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanSetup .st-head b{color:var(--warn);font-size:15px}
   #scanZd .st-head{font-size:13px;color:var(--muted);margin-bottom:4px} #scanZd .st-head b{color:var(--warn);font-size:15px}
   #scanSetup .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
+  #scanSetup .st-preset{font-size:12px;color:var(--muted);padding:2px 0 6px} #scanSetup .st-preset select{font-size:13px;margin-left:4px;max-width:100%}
   #scanZd .st-empty{font-size:12px;color:var(--muted);padding:2px 0 6px}
   #scanSetup table{border-collapse:collapse;font-size:13px;min-width:100%}
   #scanZd table{border-collapse:collapse;font-size:13px;min-width:100%}
@@ -1594,6 +1595,230 @@ function triCompute(bars, p, ctx){
 }
 
 /* =====================================================================
+ *  GK_ZONE エントリー手法 ①〜⑤（検証用）。GK_ZONE の設定「エントリー手法」で選ぶ。5分足のチャートに表示
+ *  ---------------------------------------------------------------------
+ *  上位足（1H または 4H）の GK_ZONE に、5分足が初めて触れたあとの順張り。買いの例（売りは上下を反転）：
+ *   共通  ・4H と 1H の GK_ZONE のダウがどちらも上昇。対象の上昇ZONEに初めて触れた足＝接触足
+ *         ・接触足を含めて12本以内（60分）に条件がそろった足の、次の足の始値でエントリー
+ *         ・途中で5分足の終値がZONEの下端を割る、またはZONEが入れ替わったら取り消し
+ *         ・SH/SL は5分足だけで別に判定（左右2本。右の2本が確定した時点で使う）。GK_ZONE 本体の判定は変えない
+ *   ① 1H  接触足以降のSH①と、それより低いSH②を結んだ線を終値で上抜け＋ZONE上端より上＋前の足の終値より上
+ *   ② 4H  SH①（接触前でも可）・SH②（接触足以降）の線を終値で上抜け＋SH②の高値も上抜け＋ZONE上端より上
+ *   ③ 4H  ②と同じ線で、SH①の次の足から直前の足まで「高値 − 線 ≦ 0.05ATR」のときだけ。線を終値で上抜け＋ZONE上端より上
+ *   ④ 4H  SL②がSL①より安く、MACD本線（6,13）は切り上げ（SL②は接触足以降・ZONE上端以下・SL①から30本以内）。
+ *         RCI9 が −80 以下を付けたあと −80 を上回って前の足より上昇。SL②の足の高値を終値で上抜け。SL②の確定から4本以内
+ *   ⑤ 1H  ④のダイバージェンス＋RCI反転が確認できた足か、それより後に、SH①・SH②（SH②は接触足以降）の線を終値で上抜け＋ZONE上端より上。
+ *         確認のあとSL②の安値を割ったら、その確認は取り消し
+ *   損切り幅 W＝max(1.5×ATR, E − min(接触後の最安値, ZONE下端) + 0.25×ATR)。SL＝E − W。TP＝E + RR×(W+S) + S（S＝スプレッド）
+ *         ATR＝5分足14本のTRの単純平均（接触足の1本前まで）。S÷(W+S) が10%を超えたら見送り。同じ手法の保有中は新しく入らない
+ *   決済  SL・TPに届いた足（同じ足で両方なら SL）。288本たったらその足の終値
+ *  元の検証（別のデータ）の計算コードは手元に無いので、書かれたルールからの再現。細部は一致しないことがある
+ * ===================================================================== */
+const GKENT_METHODS = {
+  '1':{no:'①', name:'① 1H ZONE × 接触後カウンターライン突破', z:'H1', rr:2},
+  '2':{no:'②', name:'② 4H ZONE × カウンターライン＋水平ブレイク', z:'H4', rr:2},
+  '3':{no:'③', name:'③ 4H ZONE × 高精度カウンターライン突破', z:'H4', rr:1},
+  '4':{no:'④', name:'④ 4H ZONE × MACDダイバ × RCI9', z:'H4', rr:1},
+  '5':{no:'⑤', name:'⑤ 1H ZONE × MACDダイバ × RCI9 × ライン突破', z:'H1', rr:2},
+};
+const GKENT_WIN = 12, GKENT_HOLD = 288, GKENT_SP_MAX = 0.10, GKENT_BACK = 60, GKENT_DIV_MAX = 30, GKENT_DIV_WAIT = 4;
+const gkEntCache = new Map(), gkEntBaseMemo = new Map();
+function gkEntSig(){ const S = gkSettings(); return [S.pivotMode, S.stPeriod, S.stMult, !!S.zoneCloseInv].join(','); }
+
+// 上位足 tf の確定足 H[0..m-1] だけで見た GK_ZONE（ダウの向きとZONE）。Wave の ZONE（w8GkBase）と同じ手順
+function gkEntBaseAt(sym, tf, H, m, sig){
+  const none = d=>({dir:d, key:null});
+  if (m < GK_KEEP) return none(0);
+  const lo = Math.max(0, m - (GK_FETCH - 1)), ck = [sym, tf, sig, H[lo].t, H[m - 1].t, H[m - 1].c].join('|');
+  let r = gkEntBaseMemo.get(ck); if (r) return r;
+  const sec = TF_SEC[tf], bs = []; for (let i = lo; i < m; i++){ const b = H[i]; bs.push({t:b.t, o:b.o, h:b.h, l:b.l, c:b.c, v:0}); }
+  const lb = bs[bs.length - 1]; bs.push({t:lb.t + sec, o:lb.c, h:lb.c, l:lb.c, c:lb.c, v:0});   // 形成中の足の代わり（値動きなし）
+  const e = gkLaneCompute(bs, tf), v = e.st;
+  if (!e.ready || e.dataError) r = none(0);
+  else {
+    const d = v.trendDirection === 1 ? 1 : v.trendDirection === -1 ? -1 : 0, ob = d && v.Zonecount > 0 && v.Zonetop != null && v.Zonebottom != null ? e.bar(v.zzIndex) : null;
+    r = ob ? {dir:d, zTop:v.Zonetop, zBot:v.Zonebottom, zT:ob.t, key:[tf, d, ob.t, v.Zonetop, v.Zonebottom].join('|')} : none(d);
+  }
+  if (gkEntBaseMemo.size > 4000) gkEntBaseMemo.clear();
+  gkEntBaseMemo.set(ck, r); return r;
+}
+
+// 5分足 bars（最後の1本は形成中）と、4時間足 H4・1時間足 H1 から、手法 o.m の接触・エントリー・決済を求める
+// o＝{m:'1'〜'5', rr, sp（スプレッド・価格）, sym, sig}
+function gkEntScan(bars, H4, H1, o){
+  const M = GKENT_METHODS[o.m], n = bars.length, nc = n - 1, S = o.sp > 0 ? o.sp : 0, rr = o.rr || M.rr;
+  const res = {touches:[], setups:[], trades:[], skips:[], now:null};
+  // ATR14（TRの単純平均）、MACD本線（6,13）、RCI9
+  const atr = new Array(n).fill(null), macd = new Array(n).fill(null), rci = new Array(n).fill(null);
+  { let s = 0; const tr = new Array(n);
+    for (let i = 0; i < n; i++){ const b = bars[i]; tr[i] = i ? Math.max(b.h, bars[i - 1].c) - Math.min(b.l, bars[i - 1].c) : b.h - b.l; s += tr[i]; if (i >= 14) s -= tr[i - 14]; if (i >= 14) atr[i] = s / 14; }
+    const ema = len=>{ const a = new Array(n).fill(null), k = 2 / (len + 1); let sum = 0; for (let i = 0; i < n; i++){ if (i < len){ sum += bars[i].c; if (i === len - 1) a[i] = sum / len; } else a[i] = bars[i].c * k + a[i - 1] * (1 - k); } return a; };
+    const e6 = ema(6), e13 = ema(13); for (let i = 12; i < n; i++) macd[i] = e6[i] - e13[i];
+    for (let i = 8; i < n; i++){   // RCI：時間の順位（新しい足が1）と価格の順位（高い終値が1。同じ値は平均の順位）
+      let d2 = 0;
+      for (let a = 0; a < 9; a++){ const ca = bars[i - a].c; let hi = 0, eq = 0; for (let b = 0; b < 9; b++){ const cb = bars[i - b].c; if (cb > ca) hi++; else if (cb === ca) eq++; } const d = (a + 1) - (hi + (eq + 1) / 2); d2 += d * d; }
+      rci[i] = (1 - 6 * d2 / (9 * 80)) * 100;
+    } }
+  // 向き d ごとの見方（売りは価格の符号を反転して、買いと同じ式で判定する）。su＝戻りの山（買いならSH）、sd＝谷（買いならSL）。左右2本
+  const views = {};
+  const view = d=>{ if (views[d]) return views[d];
+    const U = k=>d > 0 ? bars[k].h : -bars[k].l, D = k=>d > 0 ? bars[k].l : -bars[k].h, C = k=>d * bars[k].c, su = [], sd = [];
+    for (let k = 2; k + 2 <= nc - 1; k++){
+      const u = U(k); if (u >= U(k - 1) && u >= U(k - 2) && u > U(k + 1) && u > U(k + 2)) su.push({k, p:u});
+      const w = D(k); if (w <= D(k - 1) && w <= D(k - 2) && w < D(k + 1) && w < D(k + 2)) sd.push({k, p:w});
+    }
+    return views[d] = {d, U, D, C, su, sd}; };
+  const lastTwo = (list, b)=>{ let lo = 0, hi = list.length; while (lo < hi){ const mid = (lo + hi) >> 1; if (list[mid].k + 2 <= b) lo = mid + 1; else hi = mid; } return lo >= 2 ? [list[lo - 2], list[lo - 1]] : null; };   // 足 b の確定時点で分かっている最新の2つ
+  // 上位足：5分足 i の始値の時点で確定している本数
+  const sec4 = TF_SEC.H4, sec1 = TF_SEC.H1; let m4 = 0, m1 = 0, b4 = null, b1 = null;
+  const adv = t=>{ let ch = false;
+    const a4 = m4; while (m4 < H4.length && H4[m4].t + sec4 <= t) m4++; if (m4 !== a4 || !b4){ b4 = gkEntBaseAt(o.sym, 'H4', H4, m4, o.sig); ch = true; }
+    const a1 = m1; while (m1 < H1.length && H1[m1].t + sec1 <= t) m1++; if (m1 !== a1 || !b1){ b1 = gkEntBaseAt(o.sym, 'H1', H1, m1, o.sig); ch = true; }
+    return ch; };
+  const zb = ()=>M.z === 'H4' ? b4 : b1;
+  // チャートより前に、そのZONEへもう触れていたか（上位足で確認。ZONEができた時点までさかのぼれないときは「触れていた」とみなす）
+  const touchedBefore = z=>{ const H = M.z === 'H4' ? H4 : H1, m0 = M.z === 'H4' ? m4 : m1; let a = m0, steps = 0;
+    while (a - 1 >= GK_KEEP && steps < GKENT_BACK){ if (gkEntBaseAt(o.sym, M.z, H, a - 1, o.sig).key !== z.key) break; a--; steps++; }
+    if (steps >= GKENT_BACK || a - 1 < GK_KEEP) return true;
+    for (let k = a; k < m0; k++) if (z.dir > 0 ? H[k].l <= z.zTop : H[k].h >= z.zBot) return true;
+    return false; };
+  let zone = null, zkey = null, touched = true, setup = null, trade = null;
+  const endSetup = (why, b)=>{ setup.end = why; setup.endK = b; setup = null; };
+  for (let i = 0; i < nc; i++){
+    const bar = bars[i]; adv(bar.t);
+    // 保有中のポジション：この足でSL・TPに届いたか
+    if (trade && i >= trade.e){
+      const v = trade.v, sl = v.d * trade.sl, tp = v.d * trade.tp;
+      if (v.D(i) <= sl){ trade.exit = 'SL'; trade.R = -1; }
+      else if (v.U(i) >= tp){ trade.exit = 'TP'; trade.R = trade.rr; }
+      else if (i - trade.e + 1 >= GKENT_HOLD){ trade.exit = '時間切れ'; trade.R = (v.C(i) - (v.d * trade.E + trade.S)) / (trade.W + trade.S); }
+      if (trade.exit){ trade.exitK = i; trade.exitP = trade.exit === 'SL' ? trade.sl : trade.exit === 'TP' ? trade.tp : bar.c; trade = null; }
+    }
+    // 対象のZONE（入れ替わったら、接触の記録をやり直す）
+    const z = zb();
+    if (z.key !== zkey){
+      zkey = z.key; zone = z.key ? z : null;
+      touched = zone ? (i === 0 ? touchedBefore(zone) : false) : true;
+      if (setup) endSetup('ZONEが入れ替わり', i);
+    }
+    // 初回の接触
+    if (zone && !touched && (zone.dir > 0 ? bar.l <= zone.zTop : bar.h >= zone.zBot)){
+      touched = true;
+      const d = zone.dir, env = b4.dir === d && b1.dir === d, A = i >= 15 ? atr[i - 1] : null;
+      const T = {t:i, d, zone, env, A, d4:b4.dir, d1:b1.dir}; res.touches.push(T);
+      if (env && A > 0){ setup = {t:i, d, zone, A, v:view(d), zT:d > 0 ? zone.zTop : -zone.zBot, zB:d > 0 ? zone.zBot : -zone.zTop, latch:null, end:null, endK:null}; res.setups.push(setup); }
+    }
+    if (!setup) continue;
+    // 接触足を含めて12本まで
+    const s = setup, v = s.v, b = i;
+    if (b > s.t + GKENT_WIN - 1){ endSetup('時間切れ（12本）', s.t + GKENT_WIN - 1); continue; }
+    if (v.C(b) < s.zB){ endSetup('ZONEを終値で割った', b); continue; }
+    const cl = v.C(b), pp = lastTwo(v.su, b), qq = lastTwo(v.sd, b);
+    const line = pp && pp[1].p < pp[0].p && pp[1].k >= s.t ? (j=>pp[0].p + (pp[1].p - pp[0].p) * (j - pp[0].k) / (pp[1].k - pp[0].k)) : null;   // 切り下がる2点を結んだ線（2点目は接触足以降）
+    // ダイバージェンス＋RCI反転（④⑤）。needTouch：SL②が接触足以降・ZONE上端以下であること（④）
+    const divAt = needTouch=>{
+      if (!qq) return null; const q1 = qq[0], q2 = qq[1];
+      if (!(q2.p < q1.p) || q2.k - q1.k > GKENT_DIV_MAX || macd[q1.k] == null || !(v.d * macd[q2.k] > v.d * macd[q1.k])) return null;
+      if (needTouch && !(q2.k >= s.t && q2.p <= s.zT)) return null;
+      if (b > q2.k + 2 + GKENT_DIV_WAIT) return null;
+      if (rci[b] == null || rci[b - 1] == null || !(v.d * rci[b] > -80 && v.d * rci[b] > v.d * rci[b - 1])) return null;
+      let rec = false; for (let j = Math.max(8, q1.k); j <= b; j++) if (v.d * rci[j] <= -80){ rec = true; break; }
+      return rec ? {q1, q2} : null; };
+    let fire = null;
+    if (o.m === '1'){ if (line && pp[0].k >= s.t && cl > line(b) && cl > s.zT && cl > v.C(b - 1)) fire = {pp}; }
+    else if (o.m === '2'){ if (line && cl > line(b) && cl > pp[1].p && cl > s.zT) fire = {pp}; }
+    else if (o.m === '3'){
+      if (line && cl > line(b) && cl > s.zT){ let ok = true; for (let j = pp[0].k + 1; j < b; j++) if (v.U(j) - line(j) > 0.05 * s.A){ ok = false; break; } if (ok) fire = {pp}; }
+    } else if (o.m === '4'){ const dv = divAt(true); if (dv && cl > v.U(dv.q2.k)) fire = {dv}; }
+    else if (o.m === '5'){
+      if (s.latch && v.D(b) < s.latch.q2.p) s.latch = null;            // 確認のあとSL②の安値を割った → 取り消し
+      if (!s.latch){ const dv = divAt(false); if (dv) s.latch = Object.assign({at:b}, dv); }
+      if (s.latch && line && cl > line(b) && cl > s.zT) fire = {pp, dv:s.latch};
+    }
+    if (!fire) continue;
+    // 次の足の始値でエントリー。損切り幅・SL・TP
+    const e = b + 1, E = bars[e].o, Ev = v.d * E; let L = Infinity; for (let j = s.t; j <= b; j++) L = Math.min(L, v.D(j));
+    const W = Math.max(1.5 * s.A, Ev - Math.min(L, s.zB) + 0.25 * s.A), ratio = S / (W + S);
+    const T = {m:o.m, d:s.d, v, t:s.t, b, e, E, W, S, A:s.A, rr, ratio, sl:v.d * (Ev - W), tp:v.d * (Ev + rr * (W + S) + S), zone:s.zone,
+      p1:fire.pp ? {k:fire.pp[0].k, p:v.d * fire.pp[0].p} : null, p2:fire.pp ? {k:fire.pp[1].k, p:v.d * fire.pp[1].p} : null,
+      q1:fire.dv ? {k:fire.dv.q1.k, p:v.d * fire.dv.q1.p} : null, q2:fire.dv ? {k:fire.dv.q2.k, p:v.d * fire.dv.q2.p} : null, exit:null, exitK:null, exitP:null, R:null};
+    if (trade){ T.skip = '保有中'; res.skips.push(T); endSetup('見送り（保有中）', b); }
+    else if (ratio > GKENT_SP_MAX + 1e-12){ T.skip = 'スプレッド'; res.skips.push(T); endSetup('見送り（スプレッド）', b); }
+    else { trade = T; res.trades.push(T); endSetup('エントリー', b); }
+  }
+  // 今の状態（形成中の足の始値の時点）
+  adv(bars[n - 1].t); const zn = zb();
+  res.now = {d4:b4.dir, d1:b1.dir, zone:zn.key ? zn : null, touched:zn.key === zkey ? touched : false, setup, trade, m4, m1};
+  return res;
+}
+
+function gkEntCompute(bars, ctx){
+  const out = {lines:[], labels:[], shapes:{boxes:[], segs:[], polys:[]}};
+  const G0 = gkSettings(), mid = String(G0.entMethod || 'off'), M = GKENT_METHODS[mid]; if (!M) return out;
+  const head = 'GK_ZONE エントリー手法（検証用）';
+  const note = (t, c)=>{ out.panel = {rows:[[head, M.no, '#F2C94C', '#F2C94C'], [M.name.slice(2), '', '#E5ECF4', '#fff'], ['状態', t, '#A8B8CA', c || '#c9ced6']]}; return out; };
+  if (!ctx || ctx.tf !== 'M5') return note('5分足のチャートで表示します');
+  const n = bars.length, nc = n - 1; if (nc < 40) return note('足が足りません');
+  const H4 = ctx.tfb ? ctx.tfb('H4', 400) : null, H1 = ctx.tfb ? ctx.tfb('H1', 700) : null;
+  if (!H4 || !H1) return note('4時間足・1時間足を読み込み中…');
+  const rr = G0.entRR === '1' ? 1 : G0.entRR === '2' ? 2 : M.rr, sig = gkEntSig(), sp = ctx.spread > 0 ? ctx.spread : 0;
+  const hc = (H, sec)=>{ let k = H.length; while (k > 0 && H[k - 1].t + sec > bars[nc].t) k--; return k ? k + '/' + H[k - 1].t + '/' + H[k - 1].c : '-'; };   // 今の5分足の始値までに確定した上位足
+  const ck = [mid, rr, sig, bars[0].t, bars[nc - 1].t, bars[nc - 1].c, bars[nc].t, bars[nc].o, nc, H4.length && H4[0].t, hc(H4, TF_SEC.H4), H1.length && H1[0].t, hc(H1, TF_SEC.H1), ctx.now ? 'rp' : 'live'].join('|'), cid = ctx.sym + '|' + ctx.tf;
+  let R = gkEntCache.get(cid);
+  if (!R || R.key !== ck){ R = gkEntScan(bars, H4, H1, {m:mid, rr, sp, sym:ctx.sym, sig}); R.key = ck; R.sp = sp; gkEntCache.set(cid, R); if (gkEntCache.size > 8) gkEntCache.delete(gkEntCache.keys().next().value); }
+  const dg = ctx.digits != null ? ctx.digits : 3, px = v=>(+v).toFixed(dg), last = n - 1;
+  const fx = dg === 3 || dg === 5, pm = fx ? Math.pow(10, dg - 1) : Math.pow(10, dg), pip = v=>fx ? (v * pm).toFixed(1) + 'pips' : Math.round(v * pm) + 'pt';
+  const GRN = '#22c55e', RED = '#ef4444', ORG = '#ffb454', PUR = '#c9a0ff', sgn = r=>(r >= 0 ? '+' : '') + r.toFixed(2) + 'R';
+  // 接触して監視した区間（ZONEの枠）と、その結果
+  for (const s of R.setups){
+    const to = s.endK != null ? s.endK : Math.min(last, s.t + GKENT_WIN - 1), up = s.d > 0;
+    out.shapes.boxes.push({i1:s.t, i2:Math.max(to, s.t), top:s.zone.zTop, bot:s.zone.zBot, fill:up ? 'rgba(34,197,94,.10)' : 'rgba(239,68,68,.10)', border:up ? 'rgba(34,197,94,.55)' : 'rgba(239,68,68,.55)'});
+    out.labels.push({index:s.t, position:up ? 'below' : 'above', text:M.no + '接触', color:'#4a5363', textColor:'#e3e8ef'});
+  }
+  // エントリーと、見送ったもの
+  const draw = (T, skipped)=>{
+    const up = T.d > 0, col = up ? GRN : RED;
+    if (T.p1 && T.p2){
+      const lv = j=>T.p1.p + (T.p2.p - T.p1.p) * (j - T.p1.k) / (T.p2.k - T.p1.k);
+      out.shapes.segs.push({i1:T.p1.k, i2:T.b, price:T.p1.p, price2:lv(T.b), color:ORG, width:2});
+      if (T.m === '2') out.shapes.segs.push({i1:T.p2.k, i2:T.b, price:T.p2.p, color:ORG, width:1, dash:true});
+    }
+    if (T.q1 && T.q2) out.shapes.segs.push({i1:T.q1.k, i2:T.q2.k, price:T.q1.p, price2:T.q2.p, color:PUR, width:2});
+    if (skipped){ out.labels.push({index:T.e, position:up ? 'below' : 'above', text:M.no + '見送り（' + T.skip + '）', color:'#4a5363', textColor:'#e3e8ef'}); return; }
+    const to = T.exitK != null ? T.exitK : last, open = T.exitK == null;
+    out.labels.push({index:T.e, position:up ? 'below' : 'above', text:M.no + (up ? '買 ' : '売 ') + px(T.E), color:up ? '#17846A' : '#B6423C', textColor:'#fff'});
+    out.shapes.segs.push({i1:T.e, i2:to, price:T.E, color:'#c9ced6', width:1, dot:true, text:open ? 'IN ' + px(T.E) : ''});
+    out.shapes.segs.push({i1:T.e, i2:to, price:T.sl, color:RED, width:1, dash:true, text:'SL ' + px(T.sl)});
+    out.shapes.segs.push({i1:T.e, i2:to, price:T.tp, color:GRN, width:1, dash:true, text:'TP ' + px(T.tp)});
+    if (!open) out.labels.push({index:T.exitK, position:(T.exit === 'TP') === up ? 'above' : 'below', text:T.exit + ' ' + sgn(T.R), color:T.R > 0 ? '#17846A' : '#B6423C', textColor:'#fff'});
+  };
+  R.trades.forEach(T=>draw(T, false)); R.skips.forEach(T=>draw(T, true));
+  // 右上の表
+  const N = R.now, arrow = d=>d > 0 ? '▲上昇' : d < 0 ? '▼下降' : '—', done = R.trades.filter(T=>T.exit), wins = done.filter(T=>T.R > 0).length, sum = done.reduce((a, T)=>a + T.R, 0);
+  const lab = '#A8B8CA', g = [];
+  g.push({span:head + '　' + M.name, color:'#F2C94C', head:true});
+  g.push({c:['4Hのダウ', arrow(N.d4), '1Hのダウ', arrow(N.d1)], col:[lab, N.d4 > 0 ? '#4fd1a5' : N.d4 < 0 ? '#ff8a80' : lab, lab, N.d1 > 0 ? '#4fd1a5' : N.d1 < 0 ? '#ff8a80' : lab]});
+  g.push({span:'対象ZONE（' + gkTFText(TF_SEC[M.z] / 60) + '）：' + (N.zone ? (N.zone.dir > 0 ? '上昇ZONE ' : '下降ZONE ') + px(N.zone.zBot) + '〜' + px(N.zone.zTop) + (N.touched ? '（接触済み）' : '（未接触）') : 'なし'), color:'#c9ced6'});
+  const T = N.trade;
+  let st = '待機中', sc = '#c9ced6';
+  if (T){ st = '保有中（' + (T.d > 0 ? '買' : '売') + '）'; sc = T.d > 0 ? '#4fd1a5' : '#ff8a80'; }
+  else if (N.setup){ st = '接触後の監視中（' + (nc - N.setup.t) + '/' + GKENT_WIN + '本）'; sc = '#F2C94C'; }
+  else if (N.zone && !N.touched && !(N.d4 === N.zone.dir && N.d1 === N.zone.dir)) st = '待機中（4Hと1Hのダウがそろっていない）';
+  g.push({span:'状態：' + st, color:sc});
+  if (T){
+    g.push({c:['エントリー', px(T.E), 'RR', '1:' + T.rr], col:[lab, '#fff', lab, '#fff']});
+    g.push({c:['SL', px(T.sl), 'TP', px(T.tp)], col:[lab, '#ff8a80', lab, '#4fd1a5']});
+    g.push({c:['損切り幅', pip(T.W), 'スプレッド比率', (T.ratio * 100).toFixed(1) + '%'], col:[lab, '#fff', lab, '#fff']});
+  }
+  g.push({span:'表示範囲の成績：' + (done.length ? done.length + '件・' + wins + '勝・平均 ' + sgn(sum / done.length) + '・累計 ' + sgn(sum) : '決着したエントリーなし') +
+    '　接触 ' + R.touches.length + '（監視 ' + R.setups.length + '）' + (R.skips.length ? '・見送り ' + R.skips.length : ''), color:'#c9ced6'});
+  g.push({span:'スプレッド ' + (sp > 0 ? pip(sp) + '（今の値を全期間に使用）' : '不明（0として計算）') + '　RR 1:' + rr, color:lab});
+  out.panel = {rows:g, grid:true};
+  out.state = {gkent:R};
+  return out;
+}
+
+/* =====================================================================
  *  インジケーター定義
  *  ---------------------------------------------------------------------
  *  bars は古い順の配列：{ t, o, h, l, c, v }（Pineの time/open/high/low/close/volume）
@@ -1690,6 +1915,12 @@ const INDICATORS = [
     compute(bars, p, TA, ctx){ return triCompute(bars, p, ctx); }
   },
 
+  // GK_ZONE のエントリー手法 ①〜⑤（検証用）。一覧には出さず、GK_ZONE の設定「エントリー手法」で選ぶ（GK_ZONE がオンのときだけ）。計算は gkEntCompute
+  { id:'gkent', name:'GK_ZONE エントリー手法', pane:'main', defaultOn:false, hidden:true, chip:'手法', chipPanel:true, params:[],
+    auto:()=>!!(indState.gk && indState.gk.on && GKENT_METHODS[String(gkSettings().entMethod || 'off')]),
+    compute(bars, p, TA, ctx){ return gkEntCompute(bars, ctx); }
+  },
+
   // ↓↓↓ ここに自作インジケーターを追加 ↓↓↓
   // {
   //   id:'my1', name:'自作インジケーター', pane:'main', defaultOn:true,
@@ -1748,6 +1979,7 @@ const GK_DEFAULTS = {
   lanes:[gkLaneDefaults('CUR'), gkLaneDefaults('H1'), gkLaneDefaults('H4')],
   panel:true, watermark:true, toast:true, swingLabels:true, swingHistory:true, divLines:true, mtfDivPts:true, mtfDivTfs:{M5:true, M15:true, M30:true, H1:true, H4:true, D1:true}, setupMarks:true, dowSigns:true,
   pivotMode:'zigzag', stPeriod:20, stMult:1, stLine:true, zoneCloseInv:false,   // SH/SLの判定方式（全時間足・全銘柄共通）
+  setupPreset:'div',   // セットアップ条件のプリセット：'div'＝ZONE接触×ダイバージェンス（従来）、'dow'＝4H・1Hのダウ一致×ZONE接触
   setupDiv:'RH',   // セットアップに使うダイバージェンス：'RH'＝レギュラー＋ヒドゥン、'R'＝レギュラーだけ
   riskAmt:0,       // ロット計算の許容損失（口座通貨。0＝計算しない）
   setupZoneTfs:{D1:true, H4:true, H1:true, M30:true, M15:true},   // セットアップに使うZONEの時間足
@@ -3929,6 +4161,29 @@ function gkSetupDivInZone(z, dir, d){
   if (z.touchT == null || d.t2 < z.touchT) return false;
   return dir === 1 ? d.p2 <= z.st.Zonetop : d.p2 >= z.st.Zonebottom;
 }
+// セットアップ条件のプリセット（GK_ZONE の設定と、一覧の「セットアップ」で切り替える。同じ設定）
+const GK_SETUP_PRESETS = {
+  div:{name:'ZONE接触 × ダイバージェンス（従来）'},
+  dow:{name:'4H・1Hのダウ一致 × ZONE接触'},
+};
+function gkSetupPreset(){ return gkSettings().setupPreset === 'dow' ? 'dow' : 'div'; }
+// プリセット「4H・1Hのダウ一致 × ZONE接触」
+//   4時間足と1時間足の GK_ZONE のダウが同じ向きのとき、その向きのZONE（15分足以上。設定の「ZONEの時間足」で選んだもの）に、
+//   その時間足の今の足が接触中のものだけを挙げる（上昇ZONE＝ダウ上昇、下降ZONE＝ダウ下降）
+// lanes：{時間足: gkLaneCompute の結果}。戻り値 {dir, d4, d1, hits:[{ztf, zt, zb, touches, touchT}]}。dir＝そろった向き（そろっていなければ0）
+function gkDowTouchFind(lanes){
+  const dirOf = e=>e && e.ready ? (e.st.trendDirection === 1 ? 1 : e.st.trendDirection === -1 ? -1 : 0) : null;
+  const d4 = dirOf(lanes.H4), d1 = dirOf(lanes.H1), out = {dir:0, d4, d1, hits:[]};
+  if (!d4 || d4 !== d1) return out;
+  out.dir = d4;
+  const zsel = gkSettings().setupZoneTfs || {};
+  for (const ztf of GK_SETUP_ZONE_TFS){
+    if (zsel[ztf] === false) continue;
+    const z = lanes[ztf]; if (!z || !z.ready || !z.contact || z.st.trendDirection !== d4) continue;
+    out.hits.push({ztf, zt:z.st.Zonetop, zb:z.st.Zonebottom, touches:z.touches, touchT:z.touchT});
+  }
+  return out;
+}
 // lanes：{時間足: gkLaneCompute の結果}。上昇ZONE（dir=1）×強気Div ＝ 買い、下降ZONE（dir=-1）×弱気Div ＝ 売り
 // 条件：① 1D/4H/1H/30m/15mの今のZONE（有効中）に、その時間足の今の足が接触中
 //       ② ZONEの時間足〜5mで同じ向きのダイバージェンス（暫定を含む最新2点）。2点目はZONE接触後・ZONEの内側寄り（gkSetupDivInZone）
@@ -4267,7 +4522,37 @@ function gkBuildSettings(box, onChange){
   lwv.append(iwv, document.createTextNode(' 個以上のときだけエントリー（0＝使わない）')); rwv.appendChild(lwv);
   const nwv = document.createElement('p'); nwv.className = 'note'; nwv.style.margin = '4px 0 0';
   nwv.textContent = '波の分析：トリガー足の押し安値・戻り高値をブレイクした時点で、ZONEの時間足の A（フィボ1）→B（フィボ0）→C（Bのあと最初のZONE接触）と、ダイバージェンスの時間足の D（1点目の手前のSH/SL）→E（1点目）→F（EとGの間の高値/安値）→G（2点目）を比べ、逆行（買いなら下落）が弱いかを最大7項目で✓/✕にします（勢い＝値幅÷√本数。本数の違う波を公平に比べるため）。✓の数がこの数未満のブレイクは見送り（ポジションにせず、通知もしません）。待機中の表示はその時点の値で、ブレイクまでに変わります。';
-  fsd.append(rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, rwv, nwv, nsd); wrap.appendChild(fsd);
+  // 条件のプリセット（一覧の「セットアップ」と同じ設定）
+  const rps = document.createElement('div'); rps.className = 'gkrow';
+  const lps = document.createElement('label'); lps.className = 'chip'; lps.textContent = '条件のプリセット ';
+  const sps = document.createElement('select');
+  sps.innerHTML = Object.keys(GK_SETUP_PRESETS).map(k=>`<option value="${k}">${GK_SETUP_PRESETS[k].name}</option>`).join('');
+  sps.value = gkSetupPreset();
+  sps.onchange = ()=>{ S.setupPreset = sps.value; gkSave(); onChange(); if (typeof Scanner !== 'undefined' && Scanner.on) Scanner.setPreset(sps.value); };
+  lps.appendChild(sps); rps.appendChild(lps);
+  const nps = document.createElement('p'); nps.className = 'note'; nps.style.margin = '4px 0 6px';
+  nps.textContent = '「4H・1Hのダウ一致 × ZONE接触」：4時間足と1時間足のダウが同じ向きのとき、その向きのZONE（下の「ZONEの時間足」で選んだ15分足以上）に接触中の銘柄だけを、一覧の「セットアップ」に出します。' +
+    '接触の監視だけで、ダイバージェンス・エントリーのマーク・SL/TPは使いません（Divの時間足より下の項目は「ZONE接触 × ダイバージェンス」のときだけ使います）。';
+  fsd.append(rps, nps, rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, rwv, nwv, nsd); wrap.appendChild(fsd);
+  // エントリー手法 ①〜⑤（検証用）
+  const fen = document.createElement('fieldset'); fen.innerHTML = '<legend>エントリー手法 ①〜⑤（検証用・5分足のチャートに表示）</legend>';
+  const ren = document.createElement('div'); ren.className = 'gkrow';
+  const len = document.createElement('label'); len.className = 'chip'; len.textContent = '手法 ';
+  const sen = document.createElement('select');
+  sen.innerHTML = '<option value="off">使わない</option>' + Object.keys(GKENT_METHODS).map(k=>`<option value="${k}">${GKENT_METHODS[k].name}（RR1:${GKENT_METHODS[k].rr}）</option>`).join('');
+  sen.value = GKENT_METHODS[String(S.entMethod)] ? String(S.entMethod) : 'off'; sen.onchange = ()=>{ S.entMethod = sen.value; gkSave(); onChange(); };
+  len.appendChild(sen); ren.appendChild(len);
+  const lrq = document.createElement('label'); lrq.className = 'chip'; lrq.textContent = 'RR ';
+  const srq = document.createElement('select');
+  srq.innerHTML = '<option value="auto">手法の既定</option><option value="1">1:1</option><option value="2">1:2</option>';
+  srq.value = S.entRR === '1' || S.entRR === '2' ? S.entRR : 'auto'; srq.onchange = ()=>{ S.entRR = srq.value; gkSave(); onChange(); };
+  lrq.appendChild(srq); ren.appendChild(lrq);
+  const nen = document.createElement('p'); nen.className = 'note'; nen.style.margin = '6px 0 0';
+  nen.textContent = '4Hと1Hのダウがそろった向きで、対象のZONE（①⑤は1H、②③④は4H）に5分足が初めて触れたあと、12本以内に条件がそろったら次の足の始値でエントリー。' +
+    'チャートに、接触した区間（ZONEの枠）・線・エントリー・SL・TP・結果を表示します。右上の表はタップで隠せます。' +
+    'SL＝エントリーから max(1.5ATR, ZONEの外側＋0.25ATR)、TP＝RR固定（スプレッド込み）。スプレッドが損切り幅の10%を超えるときは見送り。' +
+    '検証用で、成績は表示している足の範囲だけの集計です。通知・一覧・自動売買には使いません。';
+  fen.append(ren, nen); wrap.appendChild(fen);
   // ロット計算（許容損失）
   const fl = document.createElement('fieldset'); fl.innerHTML = '<legend>ロット計算（全銘柄共通。通知とも連動）</legend>';
   const rl = document.createElement('div'); rl.className = 'gkrow';
@@ -4499,7 +4784,7 @@ const GK_ZD_TFS = ['D1','H4','H1','M30','M15'];   // ZONE接触×同方向Div �
 const Scanner = {
   on:false, loading:false, timer:null, lastUpdate:null, seq:0,
   tfs: null, onlyContact:false, sortContact:false, interval:30,
-  data:{}, results:{}, setups:{}, setupSkips:{}, spread:{},
+  data:{}, results:{}, setups:{}, setupSkips:{}, dowTouch:{}, spread:{},
   init(){
     this.tfs = [];   // 時間足ごとの一覧表（ZONE・Divのマトリクス）は廃止。読み込むのはセットアップ・ZONE接触×同方向Divに使う時間足だけ
     this.onlyContact = store.get('scanOnly', false); this.sortContact = store.get('scanSort', false); this.onlyDiv = store.get('scanDiv', false);
@@ -4576,7 +4861,9 @@ const Scanner = {
       for (const x of Object.values(live)) if (x && x.sp != null && isFinite(+x.sp)){ this.spread[s.key] = +x.sp; break; }
       // セットアップ：1D〜15mのZONEに接触中 × その時間足〜5mで同じ向きのDiv（2点目はZONE接触後・内側寄り） × TPまでに上位足の逆ZONEなし → 1mのマーク
       const lanes = {}; for (const tf of GK_SETUP_LANE_TFS){ const r = this.results[s.key][tf]; if (r && r.ok) lanes[tf] = r.lane; }
-      const skipped = []; const found = gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
+      const preset = gkSetupPreset();   // プリセット「4H・1Hのダウ一致 × ZONE接触」のときは、接触の監視だけ（ダイバージェンス・マークは見ない）
+      if (preset === 'dow') this.dowTouch[s.key] = gkDowTouchFind(lanes); else delete this.dowTouch[s.key];
+      const skipped = []; const found = preset === 'dow' ? [] : gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
       // 1m：セットアップがあるとき・ブレイク後のポジション（またはブレイク待ちのマーク）を見ているとき
       const needM1 = found.length > 0 || this.sposNeedM1(s.key);
       const trig = gkSetupTrig(), m1 = needM1 ? await fetchTf(trig) : null;   // m1：トリガー足（1mか5m）
@@ -4661,7 +4948,39 @@ const Scanner = {
       `<b class="rci ${r.d > 0 ? 'ru' : r.d < 0 ? 'rd' : ''}">${Math.round(r.v)}${r.d > 0 ? '▲' : r.d < 0 ? '▼' : '→'}</b>`)).join('<br>');
   },
   // セットアップの表（同じ銘柄・同じマークは1行にまとめる）
+  // プリセットの切り替え（一覧の上。GK_ZONE の設定の「条件のプリセット」と同じもの）
+  presetHtml(){
+    const p = gkSetupPreset();
+    return `<div class="st-preset">条件のプリセット <select data-preset>${Object.keys(GK_SETUP_PRESETS).map(k=>`<option value="${k}"${k === p ? ' selected' : ''}>${esc(GK_SETUP_PRESETS[k].name)}</option>`).join('')}</select></div>`;
+  },
+  setPreset(v){
+    gkSettings().setupPreset = GK_SETUP_PRESETS[v] ? v : 'div'; gkSave();
+    this.setups = {}; this.setupSkips = {}; this.dowTouch = {};
+    this.render(); this.loading = false; this.refresh(true);
+  },
+  // プリセット「4H・1Hのダウ一致 × ZONE接触」の表（銘柄ごとに1行。接触中のZONEを時間足ごとに並べる）
+  renderDowTouches(){
+    const rows = [], wait = [];
+    for (const s of G.symbols){ const r = this.dowTouch[s.key]; if (!r || !r.dir) continue; (r.hits.length ? rows : wait).push({sym:s, r}); }
+    const open = store.get('scanSetupOpen', true), zsel = gkSettings().setupZoneTfs || {};
+    const tfs = GK_SETUP_ZONE_TFS.filter(tf=>zsel[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）';
+    let html = this.presetHtml() + `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件<span class="note">　4Hと1Hのダウが同じ向きで、その向きの ${tfs} のZONEに接触中（その時間足の今の足がZONEにかかっている）。行をタップでチャートへ</span></div>`;
+    if (!open){ $('scanSetup').innerHTML = html; return; }
+    const ar = d=>d === 1 ? '<span class="up">↑上昇</span>' : d === -1 ? '<span class="dn">↓下降</span>' : '<span class="note">–</span>';
+    if (wait.length) html += `<div class="st-empty">4H・1Hのダウはそろっているが、ZONEに未接触：${wait.map(w=>esc(w.sym.name) + (w.r.dir === 1 ? '↑' : '↓')).join('、')}</div>`;
+    if (!rows.length){ $('scanSetup').innerHTML = html + '<div class="st-empty">該当なし</div>'; return; }
+    html += '<table><thead><tr><th>銘柄・方向</th><th>接触中のZONE</th><th>ダウ</th><th>現在値</th></tr></thead><tbody>';
+    for (const {sym, r} of rows){
+      const dg = sym.digits, px = v=>(+v).toFixed(dg), low = r.hits[r.hits.length - 1].ztf;   // タップで開くのは、接触中の一番下の時間足
+      const res = (this.results[sym.key] || {})[low], price = res && res.ok ? px(res.price) : '–';
+      const zone = r.hits.map(x=>`<b>${gkTFText(TF_SEC[x.ztf] / 60)}</b>　${px(x.zb)}～${px(x.zt)}　<span class="st-wait">${x.touches <= 1 ? '初回' : x.touches + '回目'}</span>` +
+        (x.touchT ? `<span class="note">（初接触 ${fmtJst(x.touchT)}）</span>` : '')).join('<br>');
+      html += `<tr data-sym="${esc(sym.key)}" data-tf="${low}"><th>${esc(sym.name)}　${ar(r.dir)}</th><td data-l="接触中のZONE">${zone}</td><td data-l="ダウ">4H ${ar(r.d4)}　1H ${ar(r.d1)}</td><td data-l="現在値">${price}</td></tr>`;
+    }
+    $('scanSetup').innerHTML = html + '</tbody></table>';
+  },
   renderSetups(){
+    if (gkSetupPreset() === 'dow') return this.renderDowTouches();
     const list0 = r=>r.items || [r.x];
     const rows = [];
     for (const s of G.symbols){
@@ -4678,7 +4997,7 @@ const Scanner = {
     }
     const wait = rows.filter(r=>r.x.status === 'OK' && !r.x.brokeT).length;
     const open = store.get('scanSetupOpen', true);
-    let html = `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　${GK_SETUP_ZONE_TFS.filter(tf=>gkSettings().setupZoneTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}のZONEに接触中 × ZONEの時間足以下の${GK_SETUP_LANE_TFS.slice().reverse().filter(tf=>gkSettings().setupDivTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}で同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → ${gkTrigText()}のマーク（終値か始値でブレイク）</span></div>`;
+    let html = this.presetHtml() + `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${rows.length}</b> 件（待機中 ${wait}）<span class="note">　${GK_SETUP_ZONE_TFS.filter(tf=>gkSettings().setupZoneTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}のZONEに接触中 × ZONEの時間足以下の${GK_SETUP_LANE_TFS.slice().reverse().filter(tf=>gkSettings().setupDivTfs[tf] !== false).map(tf=>gkTFText(TF_SEC[tf] / 60)).join('/') || '（選択なし）'}で同じ向きの${gkSettings().setupDiv === 'R' ? 'レギュラー' : ''}ダイバージェンス（2点目はZONEに接触したあと、上昇ZONEは上限以下・下降ZONEは下限以上） × 現在値〜TP（フィボ0）の間にZONEより上の時間足の逆方向ZONEなし → ${gkTrigText()}のマーク（終値か始値でブレイク）</span></div>`;
     // TPまでの障害で外したもの（参考）
     const sk = [];
     for (const s of G.symbols) for (const x of (this.setupSkips[s.key] || [])) sk.push(`${esc(s.name)} ${gkTFText(TF_SEC[x.ztf] / 60)}${x.dir === 1 ? '↑買い' : '↓売り'}（${gkSetupBlockText(x.blk)} ${(+x.blk.zb).toFixed(s.digits)}～${(+x.blk.zt).toFixed(s.digits)}・TP ${(+x.blk.tp).toFixed(s.digits)}）`);
@@ -5030,7 +5349,8 @@ function wireScan(){
   $('scanWave').onclick = e=>{ fold(e); };
   $('scanTri').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, tr.dataset.tf); };
   $('scanSpos').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
-  $('scanSetup').onclick = e=>{ if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, gkSetupTrig()); };
+  $('scanSetup').onclick = e=>{ if (e.target.closest('.st-preset')) return; if (fold(e)) return; const tr = e.target.closest('tr[data-sym]'); if (tr) Scanner.openChart(tr.dataset.sym, tr.dataset.tf || gkSetupTrig()); };
+  $('scanSetup').addEventListener('change', e=>{ const s = e.target.closest('select[data-preset]'); if (s) Scanner.setPreset(s.value); });
   $('scanZd').onclick = e=>{
     if (fold(e)) return;
     const c = e.target.closest('.zd-chip'); if (c){ Scanner.openChart(c.dataset.sym, c.dataset.tf); return; }
@@ -5133,7 +5453,7 @@ const Pos = {
  *  ・VPSの notifier.js は config.json の settingsUid の場所を読み、同じ設定で判定する
  *  ・ログインしたとき保存済みの設定があれば、それをこの端末にも反映（PC・スマホでもそろう）
  * ===================================================================== */
-const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode', 'rrCheck', 'wvMin'];
+const GK_SYNC_KEYS = ['pivotMode', 'stPeriod', 'stMult', 'zoneCloseInv', 'setupPreset', 'setupDiv', 'riskAmt', 'setupZoneTfs', 'setupDivTfs', 'setupTrig', 'slMode', 'rrCheck', 'wvMin'];
 const GkSync = {
   last:null, state:'', at:0,
   // RCI×パーフェクトオーダーの数値も一緒に保存（通知のRCIサインに使う）
@@ -5993,7 +6313,7 @@ class Panel {
     const bars = this.bars, n = bars.length, used = new Set(), markers = [], labels = [], shapes = {boxes:[], segs:[], polys:[], panels:[]};
     this.indLines = [];
     for (const ind of INDICATORS){
-      const st = indState[ind.id]; if (!st.on || ind.custom) continue;
+      const st = indState[ind.id]; if (ind.custom || (ind.auto ? !ind.auto() : !st.on)) continue;
       if (ind.chip && !ind.chipPanel && indHidden(ind.id)){ shapes.panels.push({id:ind.id, chip:ind.chip, hidden:true}); continue; }   // タップで隠し中：小さなボタンだけ（chipPanel の指標は表だけ隠す）
       const ctx = {zoneDiv:(j, sd, pp, budget)=>this.gk.rciZoneDivOk(j, sd, pp, budget), pending:false, digits:this.digits, tf:this.tf, sym:this.sym && this.sym.key, spec:this.sym && this.sym.spec, spread:this.quote && this.quote.sp != null ? gkSpPx(+this.quote.sp, this.digits) : null, ltf:tf=>this.ltfBars(tf, ctx), htf:tf=>this.htfBars(tf, ctx), tfb:(tf, k)=>this.tfBars(tf, k, ctx), now:Replay.active ? Replay.T : null};
       let res; try{ res = ind.compute(bars, st.p, TA, ctx) || {}; }catch(e){ console.error(ind.name, e); continue; }
@@ -6513,6 +6833,7 @@ $('gkBtn').onclick = ()=>{ indState.gk.on = !indState.gk.on; saveInd(); refreshI
 function buildIndList(){
   const box = $('indList'); box.innerHTML = '';
   for (const ind of INDICATORS){
+    if (ind.hidden) continue;
     const st = indState[ind.id], item = document.createElement('div'); item.className = 'ind-item';
     const head = document.createElement('label'); head.className = 'head';
     const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = st.on;
