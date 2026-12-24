@@ -2011,6 +2011,24 @@ const INDICATORS = [
     compute(bars, p, TA, ctx){ return trlCompute(bars, p, ctx); }
   },
 
+  // SuperTrend：上昇中は緑の線（ローソク足の下）、下降中は赤の線（上）。向きが変わった確定足に ▲▼。計算は GK_ZONE の SuperTrend方式と同じ
+  { id:'supertrend', name:'SuperTrend', pane:'main', defaultOn:false, repaint:true,
+    params:[
+      {key:'period', label:'期間', value:20},
+      {key:'mult', label:'倍率（乗数）', value:1},
+      {key:'mark', label:'転換の印（▲▼）', value:'表示', options:['表示', '非表示']},
+    ],
+    compute(bars, p){
+      const per = Math.max(1, Math.round(+p.period) || 20), mult = +p.mult > 0 ? +p.mult : 1, n = bars.length, r = gkSuperTrend(bars, per, mult);
+      // 1本の線を、足ごとに色分けする（その足から次の足までの線の色）。向きが変わるところは透明にして、線をつながない
+      const G = '#26a69a', R = '#ef5350', colors = r.dirs.map((d, i)=>!d || (i + 1 < n && r.dirs[i + 1] !== d) ? 'rgba(0,0,0,0)' : d === 1 ? G : R), labels = [];
+      // 転換の印は確定した足だけ（一番右の形成中の足には付けない）
+      if (p.mark !== '非表示') for (let i = 1; i < n - 1; i++){ const a = r.dirs[i - 1], b = r.dirs[i];
+        if (a && b && a !== b) labels.push({index:i, position:b === 1 ? 'below' : 'above', text:b === 1 ? '▲' : '▼', color:b === 1 ? '#17846A' : '#B6423C', textColor:'#fff'}); }
+      return {lines:[{key:'st', name:'SuperTrend', values:r.line, colors, color:r.dirs[n - 1] === -1 ? R : G, width:2}], labels, state:{supertrend:{dirs:r.dirs, line:r.line, per, mult}}};
+    }
+  },
+
   // ↓↓↓ ここに自作インジケーターを追加 ↓↓↓
   // {
   //   id:'my1', name:'自作インジケーター', pane:'main', defaultOn:true,
@@ -6494,11 +6512,11 @@ class Panel {
           const data = [];
           for (let i = 0; i < n; i++){
             const t = this.disp(bars[i].t);
-            data.push(vals[i] == null || !isFinite(vals[i]) ? {time:t} : {time:t, value:vals[i]});
+            data.push(vals[i] == null || !isFinite(vals[i]) ? {time:t} : ln.colors ? {time:t, value:vals[i], color:ln.colors[i]} : {time:t, value:vals[i]});
           }
           s.setData(data);
         } else if (vals[n-1] != null && isFinite(vals[n-1])){
-          s.update({time:this.disp(bars[n-1].t), value:vals[n-1]});
+          s.update(ln.colors ? {time:this.disp(bars[n-1].t), value:vals[n-1], color:ln.colors[n-1]} : {time:this.disp(bars[n-1].t), value:vals[n-1]});
         }
         this.indLines.push({name:ln.name, color:ln.color, values:vals, prec:ln.precision ?? this.digits});
       }
