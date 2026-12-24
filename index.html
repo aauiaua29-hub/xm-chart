@@ -4651,7 +4651,7 @@ function gkBuildSettings(box, onChange){
   nps.textContent = '「4H・1Hのダウ一致 × ZONE接触」：4時間足と1時間足のダウが同じ向きのとき、その向きのZONE（下の「ZONEの時間足」で選んだ15分足以上）に接触中の銘柄だけを、一覧の「セットアップ」に出します。' +
     '接触の監視だけで、ダイバージェンス・エントリーのマーク・SL/TPは使いません（Divの時間足より下の項目は「ZONE接触 × ダイバージェンス」のときだけ使います）。' +
     '「…× 5分足SuperTrend転換（通知）」：選ぶと SH/SLの判定方式が SuperTrend（期間20・倍率1）に切り替わります。4Hと1Hのダウが同じ向きで、5分足が 4H/1H/30m/15m のZONEに接触したあと、' +
-    '5分足のSuperTrendが最初にその向きへ転換した足をエントリーとして、VPSの通知プログラムがDiscordに通知します（SL＝転換で確定したSH/SL ± スプレッド。スプレッドがSL幅の20%を超える・エントリー価格がZONEの外は見送り）。';
+    '5分足のSuperTrendが最初にその向きへ転換した足をエントリーとして、VPSの通知プログラムがDiscordに通知します（SL＝転換で確定したSH/SL ± スプレッド。スプレッドがSL幅の20%を超える・エントリー価格がZONEの外・押し安値（戻り高値）がZONEに届いていない、は見送り）。';
   fsd.append(rps, nps, rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, rwv, nwv, nsd); wrap.appendChild(fsd);
   // エントリー手法 ①〜⑤（検証用）
   const fen = document.createElement('fieldset'); fen.innerHTML = '<legend>エントリー手法 ①〜⑤（検証用・5分足のチャートに表示）</legend>';
@@ -5085,7 +5085,7 @@ const Scanner = {
     const W = ok ? T.watch || [] : [], L = ok ? (T.log || []).slice().reverse() : [], ent = L.filter(x=>!x.skip).length, mx = ok && T.max ? T.max : 20;
     let html = this.presetHtml() + `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${W.length}</b> 件（転換待ち）・エントリー <b>${ent}</b> 件` +
       `<span class="note">　4Hと1Hのダウが同じ向き → 5分足が 4H/1H/30m/15m のZONEに接触 → 5分足のSuperTrend（20・1）が最初にその向きへ転換した足でエントリー。SL＝転換で確定したSH/SL ± スプレッド（買いは安値−スプレッド、売りは高値＋スプレッド）。` +
-      `スプレッドがSL幅の${mx}%を超える・エントリー価格がZONEの外は見送り。VPSの通知プログラムが判定して、エントリーをDiscordに通知します</span></div>`;
+      `スプレッドがSL幅の${mx}%を超える・エントリー価格がZONEの外・押し（戻り）がZONEに届いていない、は見送り。VPSの通知プログラムが判定して、エントリーをDiscordに通知します</span></div>`;
     if (!open){ $('scanSetup').innerHTML = html; return; }
     if (G.demo){ $('scanSetup').innerHTML = html + '<div class="st-empty">このプリセットはVPSの通知プログラムが判定します（デモでは表示されません）</div>'; return; }
     if (!ok){ $('scanSetup').innerHTML = html + '<div class="st-empty">VPSの通知プログラムが、まだこのプリセットで動いていません。notifier.js を新しくして再起動してください。チャートにGoogleログインしていると、プリセットの選択がVPSに伝わります（1分ほどかかります）</div>'; return; }
