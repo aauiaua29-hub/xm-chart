@@ -1820,7 +1820,8 @@ function gkEntCompute(bars, ctx){
 
 /* =====================================================================
  *  トレンドライン（SH/SL 左右2本・ZigZag）
- *  ・SH＝左右2本のどの足よりも高い高値、SL＝左右2本のどの足よりも安い安値（同じ値は数えない）。右の2本が確定してから使う
+ *  ・SH＝左右2本のどの足よりも高い高値、SL＝左右2本のどの足よりも安い安値。右の2本が確定してから使う
+ *      同じ値の足が隣にあるとき（高値が2本そろった天井など）も数える（GK_ZONE と同じ）。設定で「同じ値は数えない」にもできる
  *  ・SHとSLが交互に並ぶようにする（GK_ZONE の ZigZag と同じ手順）：
  *      同じ種類が続いたら、より高いSH／より安いSLだけを残す。反対の種類が出た時点で、残していた点が確定
  *      最後の1点は、まだ入れ替わるかもしれない点（暫定）
@@ -1829,14 +1830,14 @@ function gkEntCompute(bars, ctx){
  *  ・今の線＝SH・SLそれぞれ、まだ抜けていない線のうち一番新しいもの（濃く表示）。それ以外は過去の線（薄く表示）
  * ===================================================================== */
 const trlCache = new Map();
-// 交互に並んだSH/SL。bars[0..nc-1] が確定足。n2＝左右の本数。戻り値 {piv:確定した点, pend:暫定の点}（点＝{type:1|-1, k, price}）
-function trlPivots(bars, nc, n2){
+// 交互に並んだSH/SL。bars[0..nc-1] が確定足。n2＝左右の本数。eq＝同じ値の足が隣にあっても数える。戻り値 {piv:確定した点, pend:暫定の点}（点＝{type:1|-1, k, price}）
+function trlPivots(bars, nc, n2, eq){
   const piv = []; let pend = null;
   for (let k = n2; k + n2 <= nc - 1; k++){
     let hi = true, lo = true;
     for (let i = 1; i <= n2; i++){
-      if (!(bars[k].h > bars[k - i].h && bars[k].h > bars[k + i].h)) hi = false;
-      if (!(bars[k].l < bars[k - i].l && bars[k].l < bars[k + i].l)) lo = false;
+      if (eq ? bars[k].h < bars[k - i].h || bars[k].h < bars[k + i].h : !(bars[k].h > bars[k - i].h && bars[k].h > bars[k + i].h)) hi = false;
+      if (eq ? bars[k].l > bars[k - i].l || bars[k].l > bars[k + i].l : !(bars[k].l < bars[k - i].l && bars[k].l < bars[k + i].l)) lo = false;
     }
     if (!hi && !lo) continue;
     const type = hi ? 1 : -1, price = hi ? bars[k].h : bars[k].l;
@@ -1865,11 +1866,11 @@ function trlCompute(bars, p, ctx){
   const n = bars.length, nc = n - 1;   // 確定した足は 0〜n-2（一番右は形成中）
   const n2 = Math.max(1, Math.min(10, Math.round(+p.span) || 2));
   if (nc < n2 * 2 + 3) return out;
-  const shUp = p.shDir === '切り上げ（SH2がSH1より高い）';
-  const cid = [ctx && ctx.sym, ctx && ctx.tf].join('|'), ck = [n2, shUp, bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc].join('|');
+  const shUp = p.shDir === '切り上げ（SH2がSH1より高い）', eq = p.tie !== '数えない';
+  const cid = [ctx && ctx.sym, ctx && ctx.tf].join('|'), ck = [n2, eq, shUp, bars[0].t, bars[nc - 1].t, bars[nc - 1].c, nc].join('|');
   let R = trlCache.get(cid);
   if (!R || R.key !== ck){
-    const P = trlPivots(bars, nc, n2), all = P.piv.concat(P.pend ? [Object.assign({prov:true}, P.pend)] : []);
+    const P = trlPivots(bars, nc, n2, eq), all = P.piv.concat(P.pend ? [Object.assign({prov:true}, P.pend)] : []);
     R = {key:ck, all, sl:trlLines(bars, nc, all.filter(q=>q.type === -1), -1, true), sh:trlLines(bars, nc, all.filter(q=>q.type === 1), 1, shUp)};
     trlCache.set(cid, R); if (trlCache.size > 12) trlCache.delete(trlCache.keys().next().value);
   }
@@ -2000,6 +2001,7 @@ const INDICATORS = [
   { id:'trl', name:'トレンドライン（SH/SL 左右2本・ZigZag）', pane:'main', defaultOn:false,
     params:[
       {key:'span', label:'SH/SLの左右の本数', value:2},
+      {key:'tie', label:'隣の足と同じ高値・安値のとき', value:'数える（GK_ZONEと同じ）', options:['数える（GK_ZONEと同じ）', '数えない']},
       {key:'shDir', label:'SHの線を引くとき', value:'切り下げ（SH2がSH1より安い）', options:['切り下げ（SH2がSH1より安い）', '切り上げ（SH2がSH1より高い）']},
       {key:'ext', label:'線の長さ', value:'抜けるまで伸ばす', options:['抜けるまで伸ばす', '2点の間だけ']},
       {key:'past', label:'過去の線を表示する数（SH・SLそれぞれ）', value:'5', options:['0', '3', '5', '10', '20', '50']},
@@ -2038,6 +2040,15 @@ const INDICATORS = [
  *  ・上位足の位置は「時刻」で対応づけ。チャートに無い古い区間は上位足自体で代用
  * ===================================================================== */
 const GK_KEEP = 82;
+const GK_ST_MIN_PIV = 6;    // SuperTrend方式：判定範囲に入れたい、確定したSH/SLの数（直近77本に足りないときだけ範囲を広げる）
+// SuperTrend方式の判定範囲（本数）。piv＝gkSegPivots の piv（古い順。hidx＝最新の確定足から数えた位置）、avail＝使える確定足の本数
+function gkStLookback(piv, avail){
+  const base = 77, max = Math.max(base, Math.min(GK_FETCH - 1 - 5, avail - 5));
+  let n = 0; for (const p of piv) if (p.hidx <= base) n++;
+  if (n >= GK_ST_MIN_PIV) return base;
+  const need = piv.length >= GK_ST_MIN_PIV ? piv[piv.length - GK_ST_MIN_PIV].hidx : Infinity;   // 新しい方から数えて GK_ST_MIN_PIV 個目の点まで入れる
+  return Math.max(base, Math.min(max, need));
+}
 const GK_FETCH = 250;   // 上位足の読み込み本数（RSIの計算をなじませるため、判定用の82本より多く読む）
 const GK_RSI = 14;
 const NVAL = null, IVAL = -2147483648;
@@ -2398,7 +2409,12 @@ class GKEngine {
     if (cfg.minutes * 60 < ctx.chartSec){ this.status = '設定足がチャート足未満'; return false; }
     const src = cfg.minutes * 60 === ctx.chartSec ? ctx.chart : ctx.htf[cfg.tf];
     if (!src || src.length < GK_KEEP + 1){ this.status = '上位足の履歴待機（82本）'; return false; }
-    const closed = src.slice(src.length - GK_KEEP - 1, src.length - 1);
+    let keep = GK_KEEP; this.lookback = 77; this.stPre = null;
+    if (gkSettings().pivotMode === 'st'){   // SuperTrend方式：直近77本にSH/SLが足りなければ、判定範囲を広げる
+      const S = gkSettings(), all = src.slice(0, -1), dirs = gkSuperTrendDirs(all, Math.max(1, +S.stPeriod || 20), +S.stMult || 1), r = gkSegPivots(all, dirs, all.length - 1);
+      this.lookback = gkStLookback(r.piv, all.length); keep = this.lookback + 5; this.stPre = {all, dirs, r};
+    }
+    const closed = src.slice(src.length - keep - 1, src.length - 1);
     this.htf = closed.slice().reverse();       // [0]=最新の確定足
     this.htfFormingT = src[src.length - 1].t;
     this.hArr = this.htf.map(b=>b.h); this.lArr = this.htf.map(b=>b.l);
@@ -2424,13 +2440,14 @@ class GKEngine {
   }
 
   // SuperTrend方式でZigZag配列（と保留）を作る。SuperTrendは読み込んだ全確定足で計算してなじませる
-  STPivots(closedAll, dirs, end){
+  STPivots(closedAll, dirs, end, pre){
     const S = gkSettings(), st = this.st;
     st.ifrange = false;
+    if (!closedAll && this.stPre) pre = this.stPre.r;
     if (!closedAll){ closedAll = (this.src || []).slice(0, -1); end = closedAll.length - 1; }
     if (closedAll.length < GK_KEEP){ this.dataError = true; return; }
-    if (!dirs) dirs = gkSuperTrendDirs(closedAll, Math.max(1, +S.stPeriod || 20), +S.stMult || 1);
-    const r = gkSegPivots(closedAll, dirs, end);
+    if (!dirs && !pre) dirs = gkSuperTrendDirs(closedAll, Math.max(1, +S.stPeriod || 20), +S.stMult || 1);
+    const r = pre || gkSegPivots(closedAll, dirs, end);
     for (const p of r.piv) if (p.hidx <= this.lookback){ this.PushZigZagType(p.type); this.PushZigZagIndex(p.hidx); }
     if (r.pending && r.pending.hidx <= this.lookback){ st.pendingType = r.pending.type; st.pendingIdx = r.pending.hidx; st.pendingPrice = r.pending.price; }
   }
@@ -3815,10 +3832,12 @@ class GKPanel {
  * closed：その足までの確定足82本（古い順） */
 function gkDowAt(closed, all, dirs, end){
   const e = new GKEngine(0);
+  let pre = null;
+  if (dirs){ pre = gkSegPivots(all, dirs, end); e.lookback = gkStLookback(pre.piv, end + 1); closed = all.slice(Math.max(0, end - (e.lookback + 5) + 1), end + 1); }
   e.htf = closed.slice().reverse();
   e.hArr = e.htf.map(b=>b.h); e.lArr = e.htf.map(b=>b.l); e.cArr = e.htf.map(b=>b.c); e.oArr = e.htf.map(b=>b.o);
   e.iter = 0;
-  if (dirs) e.STPivots(all, dirs, end); else e.PivotRange();
+  if (dirs) e.STPivots(all, dirs, end, pre); else e.PivotRange();
   if (e.CountZigZagType() > 2) e.Trend();
   return e.dataError ? null : e.st.trendDirection;
 }
@@ -4253,8 +4272,17 @@ function gkSetupDivInZone(z, dir, d){
 const GK_SETUP_PRESETS = {
   div:{name:'ZONE接触 × ダイバージェンス（従来）'},
   dow:{name:'4H・1Hのダウ一致 × ZONE接触'},
+  stflip:{name:'4H・1Hのダウ一致 × ZONE接触 × 5分足SuperTrend転換（通知）'},
 };
-function gkSetupPreset(){ return gkSettings().setupPreset === 'dow' ? 'dow' : 'div'; }
+function gkSetupPreset(){ const v = gkSettings().setupPreset; return GK_SETUP_PRESETS[v] ? v : 'div'; }
+// プリセットを選ぶ。「5分足SuperTrend転換」は GK_ZONE の SuperTrend方式（期間20・倍率1）で判定するので、SH/SLの判定方式もそれに合わせる
+// 戻り値：SH/SLの判定方式を変えたら true
+function gkSetPreset(v){
+  const S = gkSettings(); let changed = false;
+  S.setupPreset = GK_SETUP_PRESETS[v] ? v : 'div';
+  if (S.setupPreset === 'stflip' && !(S.pivotMode === 'st' && +S.stPeriod === 20 && +S.stMult === 1)){ S.pivotMode = 'st'; S.stPeriod = 20; S.stMult = 1; changed = true; }
+  gkSave(); return changed;
+}
 // プリセット「4H・1Hのダウ一致 × ZONE接触」
 //   4時間足と1時間足の GK_ZONE のダウが同じ向きのとき、その向きのZONE（15分足以上。設定の「ZONEの時間足」で選んだもの）に、
 //   その時間足の今の足が接触中のものだけを挙げる（上昇ZONE＝ダウ上昇、下降ZONE＝ダウ下降）
@@ -4616,11 +4644,14 @@ function gkBuildSettings(box, onChange){
   const sps = document.createElement('select');
   sps.innerHTML = Object.keys(GK_SETUP_PRESETS).map(k=>`<option value="${k}">${GK_SETUP_PRESETS[k].name}</option>`).join('');
   sps.value = gkSetupPreset();
-  sps.onchange = ()=>{ S.setupPreset = sps.value; gkSave(); onChange(); if (typeof Scanner !== 'undefined' && Scanner.on) Scanner.setPreset(sps.value); };
+  sps.onchange = ()=>{ const piv = gkSetPreset(sps.value); onChange(); if (typeof Scanner !== 'undefined' && Scanner.on) Scanner.setPreset(sps.value, true);
+    if (piv){ if (typeof refreshIndicators === 'function') refreshIndicators(); if (typeof buildIndList === 'function') buildIndList(); } };   // SH/SLの判定方式を SuperTrend（20・1）に変えたので、画面も作り直す
   lps.appendChild(sps); rps.appendChild(lps);
   const nps = document.createElement('p'); nps.className = 'note'; nps.style.margin = '4px 0 6px';
   nps.textContent = '「4H・1Hのダウ一致 × ZONE接触」：4時間足と1時間足のダウが同じ向きのとき、その向きのZONE（下の「ZONEの時間足」で選んだ15分足以上）に接触中の銘柄だけを、一覧の「セットアップ」に出します。' +
-    '接触の監視だけで、ダイバージェンス・エントリーのマーク・SL/TPは使いません（Divの時間足より下の項目は「ZONE接触 × ダイバージェンス」のときだけ使います）。';
+    '接触の監視だけで、ダイバージェンス・エントリーのマーク・SL/TPは使いません（Divの時間足より下の項目は「ZONE接触 × ダイバージェンス」のときだけ使います）。' +
+    '「…× 5分足SuperTrend転換（通知）」：選ぶと SH/SLの判定方式が SuperTrend（期間20・倍率1）に切り替わります。4Hと1Hのダウが同じ向きで、5分足が 4H/1H/30m/15m のZONEに接触したあと、' +
+    '5分足のSuperTrendが最初にその向きへ転換した足をエントリーとして、VPSの通知プログラムがDiscordに通知します（SL＝転換で確定したSH/SL ± スプレッド。スプレッドがSL幅の20%を超える・エントリー価格がZONEの外は見送り）。';
   fsd.append(rps, nps, rzt, rdt, rsd, rtg, rsl, nsl, rrr, nrr, rwv, nwv, nsd); wrap.appendChild(fsd);
   // エントリー手法 ①〜⑤（検証用）
   const fen = document.createElement('fieldset'); fen.innerHTML = '<legend>エントリー手法 ①〜⑤（検証用・5分足のチャートに表示）</legend>';
@@ -4951,7 +4982,7 @@ const Scanner = {
       const lanes = {}; for (const tf of GK_SETUP_LANE_TFS){ const r = this.results[s.key][tf]; if (r && r.ok) lanes[tf] = r.lane; }
       const preset = gkSetupPreset();   // プリセット「4H・1Hのダウ一致 × ZONE接触」のときは、接触の監視だけ（ダイバージェンス・マークは見ない）
       if (preset === 'dow') this.dowTouch[s.key] = gkDowTouchFind(lanes); else delete this.dowTouch[s.key];
-      const skipped = []; const found = preset === 'dow' ? [] : gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
+      const skipped = []; const found = preset !== 'div' ? [] : gkSetupFind(lanes, skipped); this.setupSkips[s.key] = skipped;
       // 1m：セットアップがあるとき・ブレイク後のポジション（またはブレイク待ちのマーク）を見ているとき
       const needM1 = found.length > 0 || this.sposNeedM1(s.key);
       const trig = gkSetupTrig(), m1 = needM1 ? await fetchTf(trig) : null;   // m1：トリガー足（1mか5m）
@@ -5041,10 +5072,35 @@ const Scanner = {
     const p = gkSetupPreset();
     return `<div class="st-preset">条件のプリセット <select data-preset>${Object.keys(GK_SETUP_PRESETS).map(k=>`<option value="${k}"${k === p ? ' selected' : ''}>${esc(GK_SETUP_PRESETS[k].name)}</option>`).join('')}</select></div>`;
   },
-  setPreset(v){
-    gkSettings().setupPreset = GK_SETUP_PRESETS[v] ? v : 'div'; gkSave();
+  setPreset(v, done){
+    const piv = done ? false : gkSetPreset(v);   // done：設定はもう変えてある（GK_ZONE の設定画面から）
     this.setups = {}; this.setupSkips = {}; this.dowTouch = {};
-    this.render(); this.loading = false; this.refresh(true);
+    this.render();
+    if (piv && typeof refreshIndicators === 'function') refreshIndicators();   // SH/SLの判定方式が変わった：チャートと一覧を計算し直す
+    else { this.loading = false; this.refresh(true); }
+  },
+  // プリセット「5分足SuperTrend転換」：VPSの通知プログラムが判定した、転換待ちの銘柄と、直近のエントリー・見送り（/spos/_stf）
+  renderStf(){
+    const open = store.get('scanSetupOpen', true), T = this.sposRemote && this.sposRemote._stf, ok = !G.demo && T && T.v === 1 && T.on;
+    const W = ok ? T.watch || [] : [], L = ok ? (T.log || []).slice().reverse() : [], ent = L.filter(x=>!x.skip).length, mx = ok && T.max ? T.max : 20;
+    let html = this.presetHtml() + `<div class="st-head" data-fold="scanSetupOpen"><span class="fold">${open ? '▼' : '▶'}</span>セットアップ <b>${W.length}</b> 件（転換待ち）・エントリー <b>${ent}</b> 件` +
+      `<span class="note">　4Hと1Hのダウが同じ向き → 5分足が 4H/1H/30m/15m のZONEに接触 → 5分足のSuperTrend（20・1）が最初にその向きへ転換した足でエントリー。SL＝転換で確定したSH/SL ± スプレッド（買いは安値−スプレッド、売りは高値＋スプレッド）。` +
+      `スプレッドがSL幅の${mx}%を超える・エントリー価格がZONEの外は見送り。VPSの通知プログラムが判定して、エントリーをDiscordに通知します</span></div>`;
+    if (!open){ $('scanSetup').innerHTML = html; return; }
+    if (G.demo){ $('scanSetup').innerHTML = html + '<div class="st-empty">このプリセットはVPSの通知プログラムが判定します（デモでは表示されません）</div>'; return; }
+    if (!ok){ $('scanSetup').innerHTML = html + '<div class="st-empty">VPSの通知プログラムが、まだこのプリセットで動いていません。notifier.js を新しくして再起動してください。チャートにGoogleログインしていると、プリセットの選択がVPSに伝わります（1分ほどかかります）</div>'; return; }
+    const meta = {}; for (const s of G.symbols) meta[s.key] = s;
+    const side = d=>d === 1 ? '<span class="up">買い</span>' : '<span class="dn">売り</span>', arrow = d=>d === 1 ? '<span class="up">↑上向き</span>' : d === -1 ? '<span class="dn">↓下向き</span>' : '<span class="note">–</span>';
+    const hm = t=>fmtJst(t).split(' ')[1], zl = (m, z)=>(z || []).map(x=>`<b>${gkTFText(TF_SEC[x.tf] / 60)}</b> ${(+x.zb).toFixed(m.digits)}～${(+x.zt).toFixed(m.digits)}`).join('<br>');
+    const pip = (m, v)=>{ const dg = m.digits, fx = dg === 3 || dg === 5, mul = fx ? Math.pow(10, dg - 1) : Math.pow(10, dg); return fx ? (v * mul).toFixed(1) + 'pips' : Math.round(v * mul) + 'pt'; };
+    if (Date.now() / 1000 - T.at > 300) html += '<div class="st-empty"><span class="dn">更新が止まっています（VPSの通知プログラムを確認してください）</span></div>';
+    html += W.length ? '<table><thead><tr><th>転換待ち</th><th>接触したZONE</th><th>5分足のSuperTrend</th><th>接触</th></tr></thead><tbody>' + W.map(w=>{ const m = meta[w.s] || {name:w.s, digits:3};
+        return `<tr data-sym="${esc(w.s)}" data-tf="M5"><th>${esc(m.name)}　${side(w.d)}</th><td data-l="接触したZONE">${zl(m, w.z)}</td><td data-l="5分足のSuperTrend">${arrow(w.st)}<span class="note">（${w.d === 1 ? '上' : '下'}向きへの転換を待っています）</span></td><td data-l="接触">${fmtJst(w.since)}</td></tr>`; }).join('') + '</tbody></table>'
+      : '<div class="st-empty">転換待ちの銘柄はありません</div>';
+    if (L.length) html += '<table><thead><tr><th>直近のエントリー・見送り</th><th>結果</th><th>エントリー</th><th>SL</th><th>SL幅</th><th>スプレッド比率</th><th>ZONE</th></tr></thead><tbody>' + L.map(x=>{ const m = meta[x.s] || {name:x.s, digits:3};
+        return `<tr data-sym="${esc(x.s)}" data-tf="M5"><th>${fmtJst(x.t)}　${esc(m.name)}　${side(x.d)}</th><td data-l="結果">${x.skip ? `<span class="st-brk">見送り：${esc(x.skip)}</span>` : '<span class="st-wait">エントリー（通知）</span>'}</td>` +
+          `<td data-l="エントリー">${(+x.E).toFixed(m.digits)}</td><td data-l="SL"><b>${(+x.sl).toFixed(m.digits)}</b>${x.raw != null ? `<span class="note">（${x.d === 1 ? 'SL' : 'SH'} ${(+x.raw).toFixed(m.digits)}）</span>` : ''}</td><td data-l="SL幅">${pip(m, x.w)}</td><td data-l="スプレッド比率">${x.r == null ? '–' : x.r.toFixed(1) + '%'}</td><td data-l="ZONE">${zl(m, x.z)}</td></tr>`; }).join('') + '</tbody></table>';
+    $('scanSetup').innerHTML = html;
   },
   // プリセット「4H・1Hのダウ一致 × ZONE接触」の表（銘柄ごとに1行。接触中のZONEを時間足ごとに並べる）
   renderDowTouches(){
@@ -5069,6 +5125,7 @@ const Scanner = {
   },
   renderSetups(){
     if (gkSetupPreset() === 'dow') return this.renderDowTouches();
+    if (gkSetupPreset() === 'stflip') return this.renderStf();
     const list0 = r=>r.items || [r.x];
     const rows = [];
     for (const s of G.symbols){
