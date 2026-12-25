@@ -1127,7 +1127,7 @@ const INDICATORS = [
       const G = '#26a69a', R = '#ef5350', colors = r.dirs.map((d, i)=>!d || (i + 1 < n && r.dirs[i + 1] !== d) ? 'rgba(0,0,0,0)' : d === 1 ? G : R), labels = [];
       // 転換の印は確定した足だけ（一番右の形成中の足には付けない）
       if (p.mark !== '非表示') for (let i = 1; i < n - 1; i++){ const a = r.dirs[i - 1], b = r.dirs[i];
-        if (a && b && a !== b) labels.push({index:i, position:b === 1 ? 'below' : 'above', text:b === 1 ? '▲' : '▼', color:b === 1 ? '#17846A' : '#B6423C', textColor:'#fff'}); }
+        if (a && b && a !== b) labels.push({index:i, position:b === 1 ? 'below' : 'above', text:b === 1 ? '▲' : '▼', color:b === 1 ? '#26a69a' : '#ef5350', mark:7}); }
       return {lines:[{key:'st', name:'SuperTrend', values:r.line, colors, color:r.dirs[n - 1] === -1 ? R : G, width:2}], labels, state:{supertrend:{dirs:r.dirs, line:r.line, per, mult}}};
     }
   },
@@ -5442,7 +5442,7 @@ class Panel {
       else if (ind.chip && !ind.chipPanel) shapes.panels.push({id:ind.id, chip:ind.chip});   // 表を出さない設定でも、隠すためのボタンは出す（表だけ隠す指標は、表がなければボタンも出さない）
       for (const lb of res.labels || []){
         if (lb.index < 0 || lb.index >= n) continue;
-        labels.push({t:bars[lb.index].t, below:lb.position === 'below', text:lb.text, color:lb.color || '#888', textColor:lb.textColor || '#fff'});
+        labels.push({t:bars[lb.index].t, below:lb.position === 'below', text:lb.text, color:lb.color || '#888', textColor:lb.textColor || '#fff', mark:lb.mark || 0});
       }
       for (const m of res.markers || []){
         if (m.index < 0 || m.index >= n) continue;
@@ -5500,6 +5500,13 @@ class Panel {
         const i = idx.get(lb.t); if (i == null) continue;
         const x = ts.logicalToCoordinate(i); if (x == null || x < -20 || x > mediaSize.width + 20) continue;
         const b = bars[i], yb = this.candle.priceToCoordinate(lb.below ? b.l : b.h); if (yb == null) continue;
+        if (lb.mark){   // 三角形だけの小さな印（足のすぐ外側。下＝▲、上＝▼）
+          const hw = lb.mark / 2, hh = lb.mark * .8, y0 = lb.below ? yb + 5 : yb - 5;
+          ctx.fillStyle = lb.color; ctx.beginPath();
+          if (lb.below){ ctx.moveTo(x, y0); ctx.lineTo(x - hw, y0 + hh); ctx.lineTo(x + hw, y0 + hh); }
+          else { ctx.moveTo(x, y0); ctx.lineTo(x - hw, y0 - hh); ctx.lineTo(x + hw, y0 - hh); }
+          ctx.closePath(); ctx.fill(); continue;
+        }
         const sk = lb.t + (lb.below ? 'b' : 'a'), nth = stack.get(sk) || 0; stack.set(sk, nth + 1);
         const w = ctx.measureText(lb.text).width + 8, h = fs + 5, gap = 17 + nth * (h + 6);   // SH/SLの文字の外側に置く
         const top = lb.below ? yb + gap : yb - gap - h;
